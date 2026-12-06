@@ -6,6 +6,7 @@ import android.content.Intent;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -13,6 +14,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.SocketException;
 import java.net.URL;
 
 /**
@@ -68,226 +70,265 @@ public final class FlowIpcClient {
     }
 
     public static boolean downloadToFile(Context ctx, String path, File outFile) {
-        return downloadToFileWithRetry(ctx, path, outFile, false);
-    }
-
-    private static boolean downloadToFileWithRetry(Context ctx, String path, File outFile, boolean retried) {
         if (outFile == null) return false;
-        int port;
-        String token;
-        synchronized (CFG_LOCK) {
-            if (sPort <= 0 || sToken.length() != 64 || retried) {
-                reloadConfigLocked(ctx);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            boolean retried = (attempt > 0);
+            int port;
+            String token;
+            synchronized (CFG_LOCK) {
+                if (sPort <= 0 || sToken.length() != 64 || retried) {
+                    reloadConfigLocked(ctx);
+                }
+                port = sPort;
+                token = sToken;
             }
-            port = sPort;
-            token = sToken;
-        }
-        if (port <= 0 || token.length() != 64) {
-            return false;
-        }
-        HttpURLConnection conn = null;
-        FileOutputStream fos = null;
-        boolean ok = false;
-        try {
-            String safePath = (path != null && path.startsWith("/")) ? path : "/api/ping";
-            URL url = new URL("http://127.0.0.1:" + port + safePath);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(30000);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("X-Flow-Token", token);
-
-            int code = conn.getResponseCode();
-            if (code == 401 && !retried) {
-                conn.disconnect();
-                return downloadToFileWithRetry(ctx, path, outFile, true);
-            }
-            if (code != 200) {
+            if (port <= 0 || token.length() != 64) {
                 return false;
             }
-            InputStream is = conn.getInputStream();
-            if (is == null) return false;
-            File parent = outFile.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
-            fos = new FileOutputStream(outFile);
-            byte[] buf = new byte[16384];
-            long total = 0;
-            int r;
-            while ((r = is.read(buf)) != -1) {
-                fos.write(buf, 0, r);
-                total += r;
-            }
-            fos.flush();
-            is.close();
-            ok = (total > 0);
-            return ok;
-        } catch (Exception e) {
-            if (!retried && (e instanceof ConnectException)) {
-                return downloadToFileWithRetry(ctx, path, outFile, true);
-            }
-            return false;
-        } finally {
-            if (fos != null) {
-                try {
-                    fos.close();
-                } catch (Exception ignored) {
+            HttpURLConnection conn = null;
+            FileOutputStream fos = null;
+            boolean ok = false;
+            boolean willRetry = false;
+            try {
+                String safePath = (path != null && path.startsWith("/")) ? path : "/api/ping";
+                URL url = new URL("http://127.0.0.1:" + port + safePath);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(2500);
+                conn.setReadTimeout(30000);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("X-Flow-Token", token);
+
+                int code = conn.getResponseCode();
+                if (code == 401 && !retried) {
+                    willRetry = true;
+                    continue;
                 }
-            }
-            if (!ok && outFile.exists()) {
-                outFile.delete();
-            }
-            if (conn != null) {
-                try {
-                    conn.disconnect();
-                } catch (Exception ignored) {
+                if (code != 200) {
+                    return false;
+                }
+                InputStream is = conn.getInputStream();
+                if (is == null) return false;
+                File parent = outFile.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                fos = new FileOutputStream(outFile);
+                byte[] buf = new byte[16384];
+                int r;
+                while ((r = is.read(buf)) != -1) {
+                    fos.write(buf, 0, r);
+                }
+                fos.flush();
+                is.close();
+                ok = true;
+                return true;
+            } catch (Exception e) {
+                if (!retried && isRetryableNetErr(e)) {
+                    willRetry = true;
+                    continue;
+                }
+                return false;
+            } finally {
+                if (fos != null) {
+                    try {
+                        fos.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (!ok && outFile.exists()) {
+                    outFile.delete();
+                }
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (!willRetry && !ok) {
+                    // Nothing left to retry; loop exits via explicit return above.
                 }
             }
         }
+        return false;
     }
 
-    private static byte[] requestBytesWithRetry(Context ctx, String path, boolean retried) {
-        int port;
-        String token;
-        synchronized (CFG_LOCK) {
-            if (sPort <= 0 || sToken.length() != 64 || retried) {
-                reloadConfigLocked(ctx);
-            }
-            port = sPort;
-            token = sToken;
-        }
-        if (port <= 0 || token.length() != 64) {
-            return null;
-        }
+    private static boolean isRetryableNetErr(Exception e) {
+        return (e instanceof ConnectException)
+                || (e instanceof SocketException)
+                || (e instanceof EOFException);
+    }
 
-        HttpURLConnection conn = null;
-        try {
-            String safePath = (path != null && path.startsWith("/")) ? path : "/api/ping";
-            URL url = new URL("http://127.0.0.1:" + port + safePath);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(10000);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("X-Flow-Token", token);
-
-            int code = conn.getResponseCode();
-            if (code == 401 && !retried) {
-                conn.disconnect();
-                return requestBytesWithRetry(ctx, path, true);
+    private static byte[] requestBytesWithRetry(Context ctx, String path, boolean retriedArg) {
+        final int maxBytes = 16 * 1024 * 1024;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            boolean retried = retriedArg || (attempt > 0);
+            int port;
+            String token;
+            synchronized (CFG_LOCK) {
+                if (sPort <= 0 || sToken.length() != 64 || retried) {
+                    reloadConfigLocked(ctx);
+                }
+                port = sPort;
+                token = sToken;
             }
-            if (code != 200) {
+            if (port <= 0 || token.length() != 64) {
                 return null;
             }
-            InputStream is = conn.getInputStream();
-            if (is == null) return null;
-            ByteArrayOutputStream baos = new ByteArrayOutputStream(4096);
-            byte[] tmp = new byte[4096];
-            int r;
-            while ((r = is.read(tmp)) != -1) {
-                baos.write(tmp, 0, r);
-            }
-            is.close();
-            byte[] data = baos.toByteArray();
-            return (data.length > 0) ? data : null;
-        } catch (Exception e) {
-            if (!retried && (e instanceof ConnectException)) {
-                return requestBytesWithRetry(ctx, path, true);
-            }
-            return null;
-        } finally {
-            if (conn != null) {
-                try {
-                    conn.disconnect();
-                } catch (Exception ignored) {
+
+            HttpURLConnection conn = null;
+            try {
+                String safePath = (path != null && path.startsWith("/")) ? path : "/api/ping";
+                URL url = new URL("http://127.0.0.1:" + port + safePath);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(2500);
+                conn.setReadTimeout(10000);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("X-Flow-Token", token);
+
+                int code = conn.getResponseCode();
+                if (code == 401 && !retried) {
+                    continue;
+                }
+                if (code != 200) {
+                    return null;
+                }
+                InputStream is = conn.getInputStream();
+                if (is == null) return null;
+                ByteArrayOutputStream baos = new ByteArrayOutputStream(4096);
+                byte[] tmp = new byte[4096];
+                int total = 0;
+                int r;
+                while ((r = is.read(tmp)) != -1) {
+                    if (total + r > maxBytes) {
+                        is.close();
+                        return null;
+                    }
+                    baos.write(tmp, 0, r);
+                    total += r;
+                }
+                is.close();
+                byte[] data = baos.toByteArray();
+                return (data.length > 0) ? data : null;
+            } catch (Exception e) {
+                if (!retried && isRetryableNetErr(e)) {
+                    continue;
+                }
+                return null;
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
                 }
             }
         }
+        return null;
     }
 
-    private static String requestWithRetry(Context ctx, String method, String path, String jsonBody, boolean retried) {
-        int port;
-        String token;
-        synchronized (CFG_LOCK) {
-            if (sPort <= 0 || sToken.length() != 64 || retried) {
-                reloadConfigLocked(ctx);
+    private static String requestWithRetry(Context ctx, String method, String path, String jsonBody, boolean retriedArg) {
+        final int maxBytes = 16 * 1024 * 1024;
+        Exception lastErr = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            boolean retried = retriedArg || (attempt > 0);
+            int port;
+            String token;
+            synchronized (CFG_LOCK) {
+                if (sPort <= 0 || sToken.length() != 64 || retried) {
+                    reloadConfigLocked(ctx);
+                }
+                port = sPort;
+                token = sToken;
             }
-            port = sPort;
-            token = sToken;
-        }
-        if (port <= 0 || token.length() != 64) {
-            return "{\"ok\":false,\"err\":\"ipc_not_ready\"}";
-        }
-
-        HttpURLConnection conn = null;
-        boolean isGet = (method == null || "GET".equalsIgnoreCase(method));
-        try {
-            String safePath = (path != null && path.startsWith("/")) ? path : "/api/ping";
-            URL url = new URL("http://127.0.0.1:" + port + safePath);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod(method != null ? method : "GET");
-            conn.setConnectTimeout(2500);
-            int readTimeout = 15000;
-            if (safePath.startsWith("/api/clean/")
-                    || safePath.startsWith("/api/storage/apps")
-                    || safePath.startsWith("/api/appctrl/")
-                    || safePath.indexOf("/api/files/op") >= 0
-                    || safePath.indexOf("/api/ctl") >= 0) {
-                readTimeout = 90000;
-            } else if (safePath.indexOf("/api/battery_details") >= 0
-                    || safePath.indexOf("/api/storage/breakdown") >= 0
-                    || safePath.indexOf("/api/app/meta") >= 0
-                    || safePath.indexOf("/api/firewall/") >= 0
-                    || safePath.indexOf("/api/adblock/") >= 0) {
-                readTimeout = 30000;
-            }
-            conn.setReadTimeout(readTimeout);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("X-Flow-Token", token);
-
-            if (jsonBody != null && jsonBody.length() > 0 && "POST".equalsIgnoreCase(method)) {
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                byte[] outBytes = jsonBody.getBytes("UTF-8");
-                conn.setFixedLengthStreamingMode(outBytes.length);
-                OutputStream os = conn.getOutputStream();
-                os.write(outBytes);
-                os.flush();
-                os.close();
+            if (port <= 0 || token.length() != 64) {
+                return "{\"ok\":false,\"err\":\"ipc_not_ready\"}";
             }
 
-            int code = conn.getResponseCode();
-            if (code == 401 && !retried) {
-                conn.disconnect();
-                return requestWithRetry(ctx, method, path, jsonBody, true);
-            }
+            HttpURLConnection conn = null;
+            try {
+                String safePath = (path != null && path.startsWith("/")) ? path : "/api/ping";
+                URL url = new URL("http://127.0.0.1:" + port + safePath);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod(method != null ? method : "GET");
+                conn.setConnectTimeout(2500);
+                int readTimeout = 15000;
+                if (safePath.startsWith("/api/clean/")
+                        || safePath.startsWith("/api/storage/apps")
+                        || safePath.startsWith("/api/appctrl/")
+                        || safePath.indexOf("/api/files/op") >= 0
+                        || safePath.indexOf("/api/ctl") >= 0) {
+                    readTimeout = 90000;
+                } else if (safePath.indexOf("/api/battery_details") >= 0
+                        || safePath.indexOf("/api/storage/breakdown") >= 0
+                        || safePath.indexOf("/api/app/meta") >= 0
+                        || safePath.indexOf("/api/firewall/") >= 0
+                        || safePath.indexOf("/api/adblock/") >= 0) {
+                    readTimeout = 30000;
+                }
+                conn.setReadTimeout(readTimeout);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("X-Flow-Token", token);
 
-            InputStream is = (code >= 400) ? conn.getErrorStream() : conn.getInputStream();
-            if (is == null) {
-                return "{\"ok\":false,\"err\":\"empty_response\",\"http\":" + code + "}";
-            }
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            byte[] tmp = new byte[4096];
-            int r;
-            while ((r = is.read(tmp)) != -1) {
-                baos.write(tmp, 0, r);
-            }
-            is.close();
-            return new String(baos.toByteArray(), "UTF-8");
-        } catch (Exception e) {
-            /* Retry GET freely or POST only if TCP connection never reached daemon (ConnectException / port rotation). */
-            if (!retried && (isGet || (e instanceof ConnectException))) {
-                return requestWithRetry(ctx, method, path, jsonBody, true);
-            }
-            String msg = (e.getMessage() != null) ? e.getMessage().replace('"', '\'') : "connect_failed";
-            return "{\"ok\":false,\"err\":\"ipc_io\",\"msg\":\"" + msg + "\"}";
-        } finally {
-            if (conn != null) {
-                try {
-                    conn.disconnect();
-                } catch (Exception ignored) {
+                if (jsonBody != null && jsonBody.length() > 0 && "POST".equalsIgnoreCase(method)) {
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    byte[] outBytes = jsonBody.getBytes("UTF-8");
+                    conn.setFixedLengthStreamingMode(outBytes.length);
+                    OutputStream os = conn.getOutputStream();
+                    os.write(outBytes);
+                    os.flush();
+                    os.close();
+                }
+
+                int code = conn.getResponseCode();
+                if (code == 401 && !retried) {
+                    continue;
+                }
+
+                InputStream is = (code >= 400) ? conn.getErrorStream() : conn.getInputStream();
+                if (is == null) {
+                    return "{\"ok\":false,\"err\":\"empty_response\",\"http\":" + code + "}";
+                }
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] tmp = new byte[4096];
+                int total = 0;
+                int r;
+                while ((r = is.read(tmp)) != -1) {
+                    if (total + r > maxBytes) {
+                        is.close();
+                        return "{\"ok\":false,\"err\":\"response_too_large\"}";
+                    }
+                    baos.write(tmp, 0, r);
+                    total += r;
+                }
+                is.close();
+                return new String(baos.toByteArray(), "UTF-8");
+            } catch (Exception e) {
+                lastErr = e;
+                if (!retried && isRetryableNetErr(e)) {
+                    continue;
+                }
+                break;
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
                 }
             }
+        }
+        try {
+            JSONObject err = new JSONObject();
+            err.put("ok", false);
+            err.put("err", "ipc_io");
+            err.put("msg", (lastErr != null && lastErr.getMessage() != null) ? lastErr.getMessage() : "connect_failed");
+            return err.toString();
+        } catch (Exception ignored) {
+            return "{\"ok\":false,\"err\":\"ipc_io\",\"msg\":\"connect_failed\"}";
         }
     }
 

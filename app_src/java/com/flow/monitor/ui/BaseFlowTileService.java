@@ -17,6 +17,10 @@ import java.util.concurrent.Executors;
 public abstract class BaseFlowTileService extends TileService {
     protected static final ExecutorService QS_EXEC = Executors.newSingleThreadExecutor();
     private static final String PREFS_NAME = "flow_qs_prefs";
+    private static final long QS_CACHE_TTL_MS = 800L;
+    private static final Object sQsLock = new Object();
+    private static String sCachedQsRaw = null;
+    private static long sCachedQsTs = 0L;
     private static Method sSetSubtitleMethod = null;
     private static boolean sCheckedSubtitle = false;
 
@@ -46,16 +50,49 @@ public abstract class BaseFlowTileService extends TileService {
         }
     }
 
+    private String fetchQsStateCached(boolean force) {
+        long now = System.currentTimeMillis();
+        synchronized (sQsLock) {
+            if (!force && sCachedQsRaw != null && (now - sCachedQsTs) < QS_CACHE_TTL_MS) {
+                return sCachedQsRaw;
+            }
+        }
+        String raw = FlowIpcClient.request(getApplicationContext(), "GET", "/api/qs/state", null);
+        if (raw != null && raw.length() > 2) {
+            synchronized (sQsLock) {
+                sCachedQsRaw = raw;
+                sCachedQsTs = System.currentTimeMillis();
+            }
+        }
+        return raw;
+    }
+
+    private void revertTileState(int prevState) {
+        Tile tile = getQsTile();
+        if (tile != null) {
+            tile.setState(prevState);
+            tile.updateTile();
+        }
+    }
+
     @Override
     public void onStartListening() {
         super.onStartListening();
         QS_EXEC.execute(new Runnable() {
             @Override
             public void run() {
-                String raw = FlowIpcClient.request(getApplicationContext(), "GET", "/api/qs/state", null);
+                String raw = fetchQsStateCached(false);
                 try {
                     JSONObject obj = new JSONObject(raw);
-                    if (!obj.optBoolean("ok", false)) return;
+                    if (!obj.optBoolean("ok", false)) {
+                        Tile tile = getQsTile();
+                        if (tile != null) {
+                            tile.setState(Tile.STATE_INACTIVE);
+                            setTileSubtitleSafe(tile, "Waiting Daemon");
+                            tile.updateTile();
+                        }
+                        return;
+                    }
                     if (obj.has("scroll_mode")) {
                         String sm = obj.optString("scroll_mode", "stock");
                         if (!"stock".equals(sm) && sm.length() > 0) {
@@ -82,13 +119,34 @@ public abstract class BaseFlowTileService extends TileService {
     @Override
     public void onClick() {
         super.onClick();
-        Tile curTile = getQsTile();
-        if (curTile != null) {
-            int nextState = (curTile.getState() == Tile.STATE_ACTIVE)
-                    ? Tile.STATE_INACTIVE : Tile.STATE_ACTIVE;
-            curTile.setState(nextState);
-            curTile.updateTile();
+        if (isLocked()) {
+            unlockAndRun(new Runnable() {
+                @Override
+                public void run() {
+                    handleClick();
+                }
+            });
+            return;
         }
+        handleClick();
+    }
+
+    private void handleClick() {
+        Tile curTile = getQsTile();
+        if (curTile == null || curTile.getState() == Tile.STATE_UNAVAILABLE) {
+            return;
+        }
+        final int prevState = curTile.getState();
+        int nextState = (prevState == Tile.STATE_ACTIVE)
+                ? Tile.STATE_INACTIVE : Tile.STATE_ACTIVE;
+        curTile.setState(nextState);
+        curTile.updateTile();
+
+        synchronized (sQsLock) {
+            sCachedQsTs = 0L;
+            sCachedQsRaw = null;
+        }
+
         final String key = getTileKey();
         final String pref = getPreferredParam();
         QS_EXEC.execute(new Runnable() {
@@ -100,17 +158,27 @@ public abstract class BaseFlowTileService extends TileService {
                     if (pref != null && pref.length() > 0) {
                         req.put("preferred", pref);
                     }
-                    FlowIpcClient.request(getApplicationContext(), "POST", "/api/qs/toggle", req.toString());
+                    String togRaw = FlowIpcClient.request(getApplicationContext(), "POST", "/api/qs/toggle", req.toString());
+                    JSONObject togObj = new JSONObject(togRaw);
+                    if (!togObj.optBoolean("ok", false)) {
+                        revertTileState(prevState);
+                        return;
+                    }
                     // Give daemon main loop a brief tick to apply & sync QS snapshot, then refresh
                     Thread.sleep(60);
-                    String raw = FlowIpcClient.request(getApplicationContext(), "GET", "/api/qs/state", null);
+                    String raw = fetchQsStateCached(true);
                     JSONObject obj = new JSONObject(raw);
                     Tile tile = getQsTile();
-                    if (tile != null && obj.optBoolean("ok", false)) {
-                        renderFromState(tile, obj);
-                        tile.updateTile();
+                    if (tile != null) {
+                        if (obj.optBoolean("ok", false)) {
+                            renderFromState(tile, obj);
+                            tile.updateTile();
+                        } else {
+                            revertTileState(prevState);
+                        }
                     }
                 } catch (Exception ignored) {
+                    revertTileState(prevState);
                 }
             }
         });

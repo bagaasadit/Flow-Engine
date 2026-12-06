@@ -4,10 +4,24 @@
 MODDIR="${0%/*}"
 export PATH="/system/bin:/vendor/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:${PATH}"
 
+# BusyBox awk fallback for stripped vendor/recovery shells
+if ! command -v awk >/dev/null 2>&1; then
+    for _bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
+        if [ -x "$_bb" ]; then
+            awk() { "$_bb" awk "$@"; }
+            break
+        fi
+    done
+fi
+
+# Stop running daemon ONLY after confirming PID belongs to flow_engined (avoid killing reused early-boot PIDs)
 PID_FILE="/data/adb/flow_engine/run/flow_engined.pid"
 if [ -f "$PID_FILE" ]; then
     p="$(cat "$PID_FILE" 2>/dev/null | tr -d '\r\n')"
-    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+    case "$p" in
+        ''|*[!0-9]*) p="" ;;
+    esac
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'flow_engined'; then
         kill "$p" 2>/dev/null
         _w=0
         while [ "$_w" -lt 30 ] && kill -0 "$p" 2>/dev/null; do
@@ -19,35 +33,28 @@ if [ -f "$PID_FILE" ]; then
     rm -f "$PID_FILE"
 fi
 
-# Clear persistent Bypass & thermal notifications cleanly via FlowNotify (zero raw binder IDs)
-CTL_SH="$MODDIR/bin/flow_ctl.sh"
-[ -x "$CTL_SH" ] || CTL_SH="/data/adb/modules/flow_engine/bin/flow_ctl.sh"
-if [ -x "$CTL_SH" ]; then
-    "$CTL_SH" notify_bypass clear >/dev/null 2>&1
-    "$CTL_SH" notify_saver clear >/dev/null 2>&1
-    "$CTL_SH" notify_temp_warn clear >/dev/null 2>&1
-    "$CTL_SH" notify_charge_alert clear_all >/dev/null 2>&1
-elif [ -r /data/local/tmp/.flow_notify.dex ]; then
-    _app="/system/bin/app_process64"
-    [ -x "$_app" ] || _app="/system/bin/app_process"
-    su 2000 -c "CLASSPATH='/data/local/tmp/.flow_notify.dex' $_app /system/bin FlowNotify clear" >/dev/null 2>&1
-    su 2000 -c "CLASSPATH='/data/local/tmp/.flow_notify.dex' $_app /system/bin FlowNotify clear_saver" >/dev/null 2>&1
-    su 2000 -c "CLASSPATH='/data/local/tmp/.flow_notify.dex' $_app /system/bin FlowNotify clear_warn" >/dev/null 2>&1
-    su 2000 -c "CLASSPATH='/data/local/tmp/.flow_notify.dex' $_app /system/bin FlowNotify clear_charge_alert" >/dev/null 2>&1
+# Snapshot lists needed by post-boot cleanup before deleting module/data directories
+SNAP_DIR="/dev/.flow_uninst_tmp"
+rm -rf "$SNAP_DIR" 2>/dev/null
+mkdir -p "$SNAP_DIR" 2>/dev/null
+[ -r /data/adb/flow_engine/autostart_blocked.list ] && cp -f /data/adb/flow_engine/autostart_blocked.list "$SNAP_DIR/autostart_blocked.list" 2>/dev/null
+[ -r /data/adb/flow_engine/gamelist.txt ] && cp -f /data/adb/flow_engine/gamelist.txt "$SNAP_DIR/gamelist.txt" 2>/dev/null
+[ -r /data/adb/flow_engine/run/sleep_snap.conf ] && cp -f /data/adb/flow_engine/run/sleep_snap.conf "$SNAP_DIR/sleep_snap.conf" 2>/dev/null
+if [ ! -r /data/local/tmp/.flow_notify.dex ] && [ -r "$MODDIR/bin/flow_notify.dex" ]; then
+    cp -f "$MODDIR/bin/flow_notify.dex" /data/local/tmp/.flow_notify.dex 2>/dev/null || true
+    chmod 0644 /data/local/tmp/.flow_notify.dex 2>/dev/null || true
 fi
-rm -f /data/local/tmp/.flow_notify.dex
-pm uninstall com.flow.monitor.ui >/dev/null 2>&1 || true
 
-# Clean up Flow Firewall rules & System Adblock bind mount
+# Clean up Flow Firewall rules & System Adblock bind mount immediately
 for _ipt in /system/bin/iptables /system/bin/ip6tables; do
     [ -x "$_ipt" ] || continue
     while "$_ipt" -w 2 -D OUTPUT -j flow_fw 2>/dev/null; do :; done
     "$_ipt" -w 2 -F flow_fw 2>/dev/null || true
     "$_ipt" -w 2 -X flow_fw 2>/dev/null || true
 done
-if grep -q ' /system/etc/hosts ' /proc/mounts 2>/dev/null; then
-    umount -l /system/etc/hosts 2>/dev/null || true
-fi
+while grep -q ' /system/etc/hosts ' /proc/mounts 2>/dev/null; do
+    (nsenter -t 1 -m umount -l /system/etc/hosts 2>/dev/null || umount -l /system/etc/hosts 2>/dev/null) || break
+done
 
 # Restore stock charging state without hardcoding device current or charger node
 [ -r /dev/.flow_engine_hw_caps.env ] && . /dev/.flow_engine_hw_caps.env 2>/dev/null || true
@@ -104,22 +111,6 @@ do
     [ "$_cg_v" != "0" ] && echo 0 > "$_cg_f" 2>/dev/null
 done
 
-# Disable Flow Engine RRO overlays
-cmd overlay disable com.flow.engine.overlay.scroll.long_glide >/dev/null 2>&1
-cmd overlay disable com.flow.engine.overlay.scroll.smooth >/dev/null 2>&1
-cmd overlay disable com.flow.engine.overlay.scroll.silky >/dev/null 2>&1
-cmd overlay disable com.flow.engine.overlay.scroll.snappy >/dev/null 2>&1
-cmd overlay disable com.flow.engine.overlay.touch.responsive >/dev/null 2>&1
-
-# Restore stock ROM & persistent settings
-settings put global mobile_data_always_on 1 >/dev/null 2>&1
-settings put global window_animation_scale 1.0 >/dev/null 2>&1
-settings put global transition_animation_scale 1.0 >/dev/null 2>&1
-settings put global animator_duration_scale 1.0 >/dev/null 2>&1
-settings delete global disable_window_blurs >/dev/null 2>&1
-settings delete global cached_apps_freezer >/dev/null 2>&1
-device_config delete activity_manager bg_current_drain_auto_restrict_abusive_apps_enabled >/dev/null 2>&1
-
 if command -v resetprop >/dev/null 2>&1; then
     resetprop --delete persist.sys.sf.disable_blurs >/dev/null 2>&1 || resetprop persist.sys.sf.disable_blurs 0 >/dev/null 2>&1
     resetprop --delete persist.traced.enable >/dev/null 2>&1 || resetprop persist.traced.enable 1 >/dev/null 2>&1
@@ -136,25 +127,78 @@ if [ -d /sys/devices/platform/kcal_ctrl.0 ]; then
     echo 255 > /sys/devices/platform/kcal_ctrl.0/kcal_val 2>/dev/null
 fi
 
-cmd deviceidle unforce >/dev/null 2>&1
-if [ -f /data/adb/flow_engine/run/sleep_snap.conf ]; then
-    if [ -x "$CTL_SH" ]; then
-        "$CTL_SH" sleep_exit >/dev/null 2>&1
-    else
-        _sdw="$(awk -F= '$1=="did_wifi"{print $2}' /data/adb/flow_engine/run/sleep_snap.conf 2>/dev/null)"
-        _sow="$(awk -F= '$1=="orig_wifi"{print $2}' /data/adb/flow_engine/run/sleep_snap.conf 2>/dev/null)"
-        _sdb="$(awk -F= '$1=="did_bt"{print $2}' /data/adb/flow_engine/run/sleep_snap.conf 2>/dev/null)"
-        _sob="$(awk -F= '$1=="orig_bt"{print $2}' /data/adb/flow_engine/run/sleep_snap.conf 2>/dev/null)"
-        if [ "$_sdw" = "1" ] && [ "$_sow" = "1" ]; then
-            cmd wifi set-wifi-enabled enabled >/dev/null 2>&1 || svc wifi enable >/dev/null 2>&1
-        fi
-        if [ "$_sdb" = "1" ] && [ "$_sob" = "1" ]; then
-            cmd bluetooth_manager enable >/dev/null 2>&1 || svc bluetooth enable >/dev/null 2>&1
+# uninstall.sh normally executes during post-fs-data before system_server/pm/settings exist.
+# Detach post-boot cleanup so framework reverts, receiver re-enables, and APK uninstall reliably execute.
+(
+    _bw=0
+    while [ "$_bw" -lt 120 ]; do
+        [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && pm path android >/dev/null 2>&1 && break
+        sleep 1
+        _bw=$((_bw + 1))
+    done
+
+    if [ -r /data/local/tmp/.flow_notify.dex ]; then
+        _app="/system/bin/app_process64"
+        [ -x "$_app" ] || _app="/system/bin/app_process"
+        if [ -x "$_app" ]; then
+            su 2000 -c "CLASSPATH='/data/local/tmp/.flow_notify.dex' $_app /system/bin FlowNotify clear" >/dev/null 2>&1 || true
+            su 2000 -c "CLASSPATH='/data/local/tmp/.flow_notify.dex' $_app /system/bin FlowNotify clear_saver" >/dev/null 2>&1 || true
+            su 2000 -c "CLASSPATH='/data/local/tmp/.flow_notify.dex' $_app /system/bin FlowNotify clear_warn" >/dev/null 2>&1 || true
+            su 2000 -c "CLASSPATH='/data/local/tmp/.flow_notify.dex' $_app /system/bin FlowNotify clear_charge_alerts" >/dev/null 2>&1 || true
         fi
     fi
-fi
-settings put global low_power 0 >/dev/null 2>&1
-settings put global wifi_scan_always_enabled 1 >/dev/null 2>&1
-settings put global ble_scan_always_enabled 1 >/dev/null 2>&1
+    rm -f /data/local/tmp/.flow_notify.dex
 
-rm -rf /data/adb/flow_engine/run
+    pm uninstall com.flow.monitor.ui >/dev/null 2>&1 || true
+
+    cmd overlay disable com.flow.engine.overlay.scroll.long_glide >/dev/null 2>&1 || true
+    cmd overlay disable com.flow.engine.overlay.scroll.smooth >/dev/null 2>&1 || true
+    cmd overlay disable com.flow.engine.overlay.scroll.silky >/dev/null 2>&1 || true
+    cmd overlay disable com.flow.engine.overlay.scroll.snappy >/dev/null 2>&1 || true
+    cmd overlay disable com.flow.engine.overlay.touch.responsive >/dev/null 2>&1 || true
+
+    if [ -r "$SNAP_DIR/autostart_blocked.list" ]; then
+        awk -F'|' 'NF>=2 && $2!="" {print $2}' "$SNAP_DIR/autostart_blocked.list" 2>/dev/null | while IFS= read -r _comp; do
+            case "$_comp" in
+                *[!a-zA-Z0-9._/$]*) continue ;;
+                */*) pm enable "$_comp" </dev/null >/dev/null 2>&1 || true ;;
+            esac
+        done
+    fi
+
+    if [ -r "$SNAP_DIR/gamelist.txt" ]; then
+        awk 'NF>=1 && !/^#/ {print $1}' "$SNAP_DIR/gamelist.txt" 2>/dev/null | while IFS= read -r _gpkg; do
+            case "$_gpkg" in
+                *[!a-zA-Z0-9._]*) continue ;;
+                *.*) cmd game reset "$_gpkg" </dev/null >/dev/null 2>&1 || true ;;
+            esac
+        done
+    fi
+
+    settings put global mobile_data_always_on 1 >/dev/null 2>&1 || true
+    settings put global window_animation_scale 1.0 >/dev/null 2>&1 || true
+    settings put global transition_animation_scale 1.0 >/dev/null 2>&1 || true
+    settings put global animator_duration_scale 1.0 >/dev/null 2>&1 || true
+    settings delete global disable_window_blurs >/dev/null 2>&1 || true
+    settings delete global cached_apps_freezer >/dev/null 2>&1 || true
+    device_config delete activity_manager bg_current_drain_auto_restrict_abusive_apps_enabled >/dev/null 2>&1 || true
+
+    cmd deviceidle unforce >/dev/null 2>&1 || true
+    if [ -r "$SNAP_DIR/sleep_snap.conf" ]; then
+        _sdw="$(awk -F= '$1=="did_wifi"{print $2}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
+        _sow="$(awk -F= '$1=="orig_wifi"{print $2}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
+        _sdb="$(awk -F= '$1=="did_bt"{print $2}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
+        _sob="$(awk -F= '$1=="orig_bt"{print $2}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
+        if [ "$_sdw" = "1" ] && [ "$_sow" = "1" ]; then
+            cmd wifi set-wifi-enabled enabled >/dev/null 2>&1 || svc wifi enable >/dev/null 2>&1 || true
+        fi
+        if [ "$_sdb" = "1" ] && [ "$_sob" = "1" ]; then
+            cmd bluetooth_manager enable >/dev/null 2>&1 || svc bluetooth enable >/dev/null 2>&1 || true
+        fi
+    fi
+    settings put global low_power 0 >/dev/null 2>&1 || true
+    settings put global wifi_scan_always_enabled 1 >/dev/null 2>&1 || true
+    settings put global ble_scan_always_enabled 1 >/dev/null 2>&1 || true
+
+    rm -rf "$SNAP_DIR" /data/adb/flow_engine
+) </dev/null >/dev/null 2>&1 &

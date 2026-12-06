@@ -13,6 +13,7 @@ import android.webkit.MimeTypeMap;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -32,12 +33,22 @@ public final class FlowFileProvider extends ContentProvider {
         if (ctx == null || uri == null) {
             throw new FileNotFoundException("Invalid URI");
         }
-        String leaf = uri.getLastPathSegment();
-        if (leaf == null || leaf.length() == 0 || leaf.contains("..") || leaf.indexOf('/') >= 0) {
-            throw new FileNotFoundException("Forbidden file name");
+        List<String> segs = uri.getPathSegments();
+        if (segs == null || segs.size() < 1 || segs.size() > 2) {
+            throw new FileNotFoundException("Invalid path segments");
+        }
+        StringBuilder rel = new StringBuilder();
+        for (int i = 0; i < segs.size(); i++) {
+            String seg = segs.get(i);
+            if (seg == null || seg.length() == 0 || ".".equals(seg) || "..".equals(seg)
+                    || seg.indexOf('/') >= 0 || seg.indexOf('\\') >= 0) {
+                throw new FileNotFoundException("Forbidden file segment");
+            }
+            if (i > 0) rel.append(File.separatorChar);
+            rel.append(seg);
         }
         File openDir = new File(ctx.getCacheDir(), "open");
-        File target = new File(openDir, leaf);
+        File target = new File(openDir, rel.toString());
         try {
             String baseCanon = openDir.getCanonicalPath();
             String tgtCanon = target.getCanonicalPath();
@@ -84,6 +95,9 @@ public final class FlowFileProvider extends ContentProvider {
             } else if (OpenableColumns.SIZE.equals(c)) {
                 outCols[n] = OpenableColumns.SIZE;
                 row[n++] = Long.valueOf(target.length());
+            } else if ("mime_type".equals(c)) {
+                outCols[n] = "mime_type";
+                row[n++] = getType(uri);
             }
         }
         String[] finalCols = new String[n];

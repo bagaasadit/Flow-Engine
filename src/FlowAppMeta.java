@@ -218,7 +218,8 @@ public class FlowAppMeta {
                     .invoke(null, Integer.valueOf(ICON_PX), Integer.valueOf(ICON_PX), sArgb8888);
             Object canvas = sCvCls.getConstructor(sBmpCls).newInstance(bmp);
 
-            if (sAdaptiveCls != null && sAdaptiveCls.isInstance(drawable)) {
+            boolean isAdaptive = (sAdaptiveCls != null && sAdaptiveCls.isInstance(drawable));
+            if (isAdaptive) {
                 Object path = sPathCls.getConstructor().newInstance();
                 Object rect = sRectFCls.getConstructor(float.class, float.class, float.class, float.class)
                         .newInstance(Float.valueOf(0f), Float.valueOf(0f),
@@ -229,9 +230,25 @@ public class FlowAppMeta {
                 sCvCls.getMethod("clipPath", sPathCls).invoke(canvas, path);
             }
 
+            int left = 0, top = 0, right = ICON_PX, bottom = ICON_PX;
+            if (!isAdaptive) {
+                int iw = ((Integer) sDrawableCls.getMethod("getIntrinsicWidth").invoke(drawable)).intValue();
+                int ih = ((Integer) sDrawableCls.getMethod("getIntrinsicHeight").invoke(drawable)).intValue();
+                if (iw > 0 && ih > 0 && iw != ih) {
+                    if (iw > ih) {
+                        int scaledH = Math.max(1, Math.round((float) ICON_PX * ih / iw));
+                        top = (ICON_PX - scaledH) / 2;
+                        bottom = top + scaledH;
+                    } else {
+                        int scaledW = Math.max(1, Math.round((float) ICON_PX * iw / ih));
+                        left = (ICON_PX - scaledW) / 2;
+                        right = left + scaledW;
+                    }
+                }
+            }
             sDrawableCls.getMethod("setBounds", int.class, int.class, int.class, int.class)
-                    .invoke(drawable, Integer.valueOf(0), Integer.valueOf(0),
-                            Integer.valueOf(ICON_PX), Integer.valueOf(ICON_PX));
+                    .invoke(drawable, Integer.valueOf(left), Integer.valueOf(top),
+                            Integer.valueOf(right), Integer.valueOf(bottom));
             sDrawableCls.getMethod("draw", sCvCls).invoke(drawable, canvas);
 
             ByteArrayOutputStream baos = new ByteArrayOutputStream(8192);
@@ -401,6 +418,34 @@ public class FlowAppMeta {
             if (bw <= 0 || bh <= 0) {
                 System.err.println("decode_empty");
                 System.exit(1);
+            }
+
+            int orient = 1;
+            try {
+                Class<?> exifCls = Class.forName("android.media.ExifInterface");
+                Object exif = exifCls.getConstructor(String.class).newInstance(srcPath);
+                orient = ((Integer) exifCls.getMethod("getAttributeInt", String.class, int.class)
+                        .invoke(exif, "Orientation", Integer.valueOf(1))).intValue();
+            } catch (Throwable ignored) {
+            }
+            int rotDeg = (orient == 6) ? 90 : ((orient == 3) ? 180 : ((orient == 8) ? 270 : 0));
+            if (rotDeg != 0) {
+                Class<?> matCls = Class.forName("android.graphics.Matrix");
+                Object mat = matCls.getConstructor().newInstance();
+                matCls.getMethod("postRotate", float.class).invoke(mat, Float.valueOf((float) rotDeg));
+                Object rotBmp = sBmpCls.getMethod("createBitmap", sBmpCls, int.class, int.class,
+                                int.class, int.class, matCls, boolean.class)
+                        .invoke(null, decBmp, Integer.valueOf(0), Integer.valueOf(0),
+                                Integer.valueOf(bw), Integer.valueOf(bh), mat, Boolean.TRUE);
+                if (rotBmp != null && rotBmp != decBmp) {
+                    try {
+                        sBmpCls.getMethod("recycle").invoke(decBmp);
+                    } catch (Throwable ignored) {
+                    }
+                    decBmp = rotBmp;
+                    bw = ((Integer) sBmpCls.getMethod("getWidth").invoke(decBmp)).intValue();
+                    bh = ((Integer) sBmpCls.getMethod("getHeight").invoke(decBmp)).intValue();
+                }
             }
 
             int side = Math.min(bw, bh);

@@ -103,6 +103,7 @@ def ensure_keys():
             ["openssl", "rsa", "-in", key_pem, "-pubout", "-outform", "DER", "-out", pub_der],
             check=True,
         )
+    os.chmod(key_pem, 0o600)
     return key_pem, cert_der, pub_der
 
 
@@ -129,8 +130,8 @@ def repack_aligned_zip(src_zip: bytes) -> bytes:
 
     for info, payload in entries:
         fname = info.filename.encode("utf-8")
-        # Keep resources.arsc STORED & 4-byte aligned; compress XML with DEFLATED
-        if info.filename == "resources.arsc":
+        # Keep resources.arsc, classes.dex, and PNGs STORED & 4-byte aligned; compress text/XML with DEFLATED
+        if info.filename in ("resources.arsc", "classes.dex") or info.filename.lower().endswith(".png"):
             comp_type = zipfile.ZIP_STORED
             comp_data = payload
             align = 4
@@ -148,8 +149,9 @@ def repack_aligned_zip(src_zip: bytes) -> bytes:
         extra = b"\x00" * pad_len
 
         d = info.date_time
+        yr = max(1980, d[0])
         dos_time = (d[3] << 11) | (d[4] << 5) | (d[5] // 2)
-        dos_date = ((d[0] - 1980) << 9) | (d[1] << 5) | d[2]
+        dos_date = ((yr - 1980) << 9) | (d[1] << 5) | d[2]
 
         lh = struct.pack(
             "<IHHHHHIIIHH",

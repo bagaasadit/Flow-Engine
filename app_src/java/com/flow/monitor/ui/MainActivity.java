@@ -26,6 +26,10 @@ import android.webkit.WebViewClient;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.net.URLEncoder;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -43,6 +47,7 @@ public class MainActivity extends Activity {
     private int mInsetBotDp = 0;
     private boolean mPageReady = false;
     private boolean mLightTheme = false;
+    private Object mOnBackCallback = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -62,8 +67,8 @@ public class MainActivity extends Activity {
         WebSettings ws = mWebView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
-        ws.setAllowFileAccess(true);
-        ws.setAllowFileAccessFromFileURLs(true);
+        ws.setAllowFileAccess(false);
+        ws.setAllowFileAccessFromFileURLs(false);
         ws.setAllowUniversalAccessFromFileURLs(false);
         ws.setBuiltInZoomControls(false);
         ws.setDisplayZoomControls(false);
@@ -74,8 +79,26 @@ public class MainActivity extends Activity {
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 float density = getResources().getDisplayMetrics().density;
                 if (density <= 0.0f) density = 1.0f;
-                int topPx = insets.getSystemWindowInsetTop();
-                int botPx = insets.getSystemWindowInsetBottom();
+                int topPx = -1;
+                int botPx = -1;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    try {
+                        Class<?> typeCls = Class.forName("android.view.WindowInsets$Type");
+                        int sysBars = ((Integer) typeCls.getMethod("systemBars").invoke(null)).intValue();
+                        int cutout = ((Integer) typeCls.getMethod("displayCutout").invoke(null)).intValue();
+                        Object ins = insets.getClass().getMethod("getInsets", int.class)
+                                .invoke(insets, Integer.valueOf(sysBars | cutout));
+                        if (ins != null) {
+                            topPx = ins.getClass().getField("top").getInt(ins);
+                            botPx = ins.getClass().getField("bottom").getInt(ins);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (topPx < 0 || botPx < 0) {
+                    topPx = insets.getSystemWindowInsetTop();
+                    botPx = insets.getSystemWindowInsetBottom();
+                }
                 mInsetTopDp = Math.round(topPx / density);
                 mInsetBotDp = Math.round(botPx / density);
                 pushInsetsToJs();
@@ -89,7 +112,12 @@ public class MainActivity extends Activity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 if (request != null && request.getUrl() != null) {
                     Uri u = request.getUrl();
-                    if ("https".equalsIgnoreCase(u.getScheme()) && "flow-icon.local".equalsIgnoreCase(u.getHost())) {
+                    String scheme = u.getScheme();
+                    String host = u.getHost();
+                    if ("https".equalsIgnoreCase(scheme) && "flow-ui.local".equalsIgnoreCase(host)) {
+                        return buildUiAssetResponse(u.getPath());
+                    }
+                    if ("https".equalsIgnoreCase(scheme) && "flow-icon.local".equalsIgnoreCase(host)) {
                         String p = u.getPath();
                         if (p != null && p.startsWith("/icon/") && p.endsWith(".png")) {
                             String pkg = p.substring(6, p.length() - 4);
@@ -98,7 +126,7 @@ public class MainActivity extends Activity {
                             }
                         } else if ("/thumb".equals(p) || "/apk-icon".equals(p)) {
                             String rawPath = u.getQueryParameter("path");
-                            if (rawPath != null && rawPath.length() > 0 && !rawPath.contains("..")) {
+                            if (isSafeStoragePath(rawPath)) {
                                 try {
                                     String enc = URLEncoder.encode(rawPath, "UTF-8");
                                     boolean isApk = "/apk-icon".equals(p);
@@ -108,14 +136,25 @@ public class MainActivity extends Activity {
                                 }
                             }
                         }
+                        return buildEmptyStatus(404, "Not Found");
                     }
                 }
                 return super.shouldInterceptRequest(view, request);
             }
 
             @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String url = (request != null && request.getUrl() != null) ? request.getUrl().toString() : null;
+                if (url != null && url.startsWith("https://flow-ui.local/")) {
+                    return false;
+                }
+                openExternalUrl(url);
+                return true;
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                if (url != null && url.startsWith("file:///android_asset/")) {
+                if (url != null && url.startsWith("https://flow-ui.local/")) {
                     return false;
                 }
                 openExternalUrl(url);
@@ -137,7 +176,33 @@ public class MainActivity extends Activity {
 
         mWebView.addJavascriptInterface(new FlowBridge(), "FlowNative");
         setContentView(mWebView);
-        mWebView.loadUrl("file:///android_asset/webroot/index.html");
+        registerPredictiveBack();
+        mWebView.loadUrl("https://flow-ui.local/index.html");
+    }
+
+    private void registerPredictiveBack() {
+        if (Build.VERSION.SDK_INT < 33 || mOnBackCallback != null) return;
+        try {
+            Object dispatcher = Activity.class.getMethod("getOnBackInvokedDispatcher").invoke(this);
+            final Class<?> cbCls = Class.forName("android.window.OnBackInvokedCallback");
+            if (dispatcher == null) return;
+            Object cb = Proxy.newProxyInstance(
+                    cbCls.getClassLoader(),
+                    new Class<?>[]{cbCls},
+                    new InvocationHandler() {
+                        @Override
+                        public Object invoke(Object proxy, Method method, Object[] args) {
+                            if (method != null && "onBackInvoked".equals(method.getName())) {
+                                handleBackNavigation(true);
+                            }
+                            return null;
+                        }
+                    });
+            dispatcher.getClass().getMethod("registerOnBackInvokedCallback", int.class, cbCls)
+                    .invoke(dispatcher, Integer.valueOf(0), cb);
+            mOnBackCallback = cb;
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -165,7 +230,24 @@ public class MainActivity extends Activity {
                 w.setStatusBarColor(light ? Color.parseColor("#F4F6FA") : Color.parseColor("#0B0E14"));
                 w.setNavigationBarColor(light ? Color.parseColor("#FFFFFF") : Color.parseColor("#111722"));
                 View decor = w.getDecorView();
-                if (decor != null) {
+                boolean usedNewApi = false;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    try {
+                        Object ic = Window.class.getMethod("getInsetsController").invoke(w);
+                        if (ic != null) {
+                            Class<?> icCls = Class.forName("android.view.WindowInsetsController");
+                            int lightSb = icCls.getField("APPEARANCE_LIGHT_STATUS_BARS").getInt(null);
+                            int lightNb = icCls.getField("APPEARANCE_LIGHT_NAVIGATION_BARS").getInt(null);
+                            int mask = lightSb | lightNb;
+                            int app = light ? mask : 0;
+                            icCls.getMethod("setSystemBarsAppearance", int.class, int.class)
+                                    .invoke(ic, Integer.valueOf(app), Integer.valueOf(mask));
+                            usedNewApi = true;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (!usedNewApi && decor != null) {
                     int flags = decor.getSystemUiVisibility();
                     // SYSTEM_UI_FLAG_LAYOUT_STABLE | SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     flags |= 0x0100 | 0x0400 | 0x0200;
@@ -208,6 +290,62 @@ public class MainActivity extends Activity {
                 mWebView.evaluateJavascript("if(window.__flowNavigate)window.__flowNavigate('" + safe + "');", null);
             }
         });
+    }
+
+    private WebResourceResponse buildEmptyStatus(int code, String reason) {
+        Map<String, String> hdrs = new HashMap<String, String>();
+        hdrs.put("Cache-Control", "no-store");
+        return new WebResourceResponse("text/plain", "utf-8", code, reason, hdrs,
+                new ByteArrayInputStream(new byte[0]));
+    }
+
+    private WebResourceResponse buildUiAssetResponse(String rawPath) {
+        String name = (rawPath == null || rawPath.length() == 0 || "/".equals(rawPath))
+                ? "index.html"
+                : (rawPath.startsWith("/") ? rawPath.substring(1) : rawPath);
+        String mime;
+        String enc;
+        if ("index.html".equals(name)) {
+            mime = "text/html";
+            enc = "utf-8";
+        } else if ("style.css".equals(name)) {
+            mime = "text/css";
+            enc = "utf-8";
+        } else if ("app.js".equals(name) || "i18n.js".equals(name)) {
+            mime = "application/javascript";
+            enc = "utf-8";
+        } else if ("icon.png".equals(name)) {
+            mime = "image/png";
+            enc = null;
+        } else {
+            return buildEmptyStatus(404, "Not Found");
+        }
+        try {
+            InputStream is = getAssets().open("webroot/" + name);
+            Map<String, String> hdrs = new HashMap<String, String>();
+            hdrs.put("Cache-Control", "no-cache");
+            return new WebResourceResponse(mime, enc, 200, "OK", hdrs, is);
+        } catch (Exception ignored) {
+            return buildEmptyStatus(404, "Not Found");
+        }
+    }
+
+    private static boolean isSafeStoragePath(String p) {
+        if (p == null || p.length() == 0 || p.length() >= 4096) return false;
+        for (int i = 0; i < p.length(); i++) {
+            char c = p.charAt(i);
+            if (c < 0x20 || c == '\\') return false;
+        }
+        int start = 0;
+        int n = p.length();
+        while (start <= n) {
+            int slash = p.indexOf('/', start);
+            String seg = (slash < 0) ? p.substring(start) : p.substring(start, slash);
+            if (".".equals(seg) || "..".equals(seg)) return false;
+            if (slash < 0) break;
+            start = slash + 1;
+        }
+        return true;
     }
 
     private WebResourceResponse buildMediaResponse(String apiPath, String mimeType) {
@@ -273,25 +411,43 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override
-    public void onBackPressed() {
+    private void handleBackNavigation(final boolean useFinishOnExit) {
         if (mWebView != null && mPageReady) {
             mWebView.evaluateJavascript("window.__flowHandleBack ? window.__flowHandleBack() : 'exit'",
                     new ValueCallback<String>() {
                         @Override
                         public void onReceiveValue(String value) {
                             if (value == null || value.indexOf("exit") >= 0) {
-                                MainActivity.super.onBackPressed();
+                                if (useFinishOnExit) finish();
+                                else MainActivity.super.onBackPressed();
                             }
                         }
                     });
             return;
         }
-        super.onBackPressed();
+        if (useFinishOnExit) finish();
+        else super.onBackPressed();
+    }
+
+    @Override
+    public void onBackPressed() {
+        handleBackNavigation(false);
     }
 
     @Override
     protected void onDestroy() {
+        if (mOnBackCallback != null && Build.VERSION.SDK_INT >= 33) {
+            try {
+                Object dispatcher = Activity.class.getMethod("getOnBackInvokedDispatcher").invoke(this);
+                Class<?> cbCls = Class.forName("android.window.OnBackInvokedCallback");
+                if (dispatcher != null) {
+                    dispatcher.getClass().getMethod("unregisterOnBackInvokedCallback", cbCls)
+                            .invoke(dispatcher, mOnBackCallback);
+                }
+            } catch (Throwable ignored) {
+            }
+            mOnBackCallback = null;
+        }
         if (mWebView != null) {
             mWebView.removeJavascriptInterface("FlowNative");
             mWebView.destroy();
@@ -317,7 +473,7 @@ public class MainActivity extends Activity {
             API_POOL.execute(new Runnable() {
                 @Override
                 public void run() {
-                    if (filePath == null || filePath.length() == 0 || filePath.contains("..")) {
+                    if (!isSafeStoragePath(filePath)) {
                         resolveJsCallback(cbId, "{\"ok\":false,\"err\":\"invalid_path\"}");
                         return;
                     }
@@ -355,6 +511,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                     if (!FlowIpcClient.downloadToFile(getApplicationContext(), "/api/files/raw?path=" + enc, dest)) {
+                        if (dest.exists()) dest.delete();
                         resolveJsCallback(cbId, "{\"ok\":false,\"err\":\"download_failed\"}");
                         return;
                     }

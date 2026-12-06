@@ -144,7 +144,7 @@ prune_uninstalled_lists() {
 }
 
 json_esc() {
-    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/ /g' | tr -d '\r\n'
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/ /g' | tr -d '\001-\037\r\n'
 }
 
 sh_sq() {
@@ -159,10 +159,16 @@ read_str() {
 
 read_num() {
     v="$(read_str "$1")"
-    case "$v" in
-        ''|*[!0-9.-]*) echo "${2:-0}" ;;
-        *) echo "$v" ;;
-    esac
+    if printf '%s' "$v" | grep -qE '^-?[0-9]+(\.[0-9]+)?$'; then
+        printf '%s\n' "$v"
+    else
+        printf '%s\n' "${2:-0}"
+    fi
+}
+
+has_word_in_file() {
+    [ -r "$2" ] || return 1
+    awk -v w="$1" '{for(i=1;i<=NF;i++){t=$i; gsub(/^\[|\]$/,"",t); if(t==w){found=1; exit}}} END{exit !found}' "$2" 2>/dev/null
 }
 
 _condense_cpus_lbl() {
@@ -259,6 +265,21 @@ probe_hw_caps_sh() {
             GPU_CUR_PATH="$KGSL_DIR/gpuclk"
         fi
         [ -w "$KGSL_DIR/force_bus_on" ] && HAS_KGSL_KNOBS=1
+    elif [ -r /sys/kernel/gpu/gpu_clock ] || [ -r /sys/kernel/gpu/gpu_available_clock ]; then
+        GPU_AVAILABLE=1; GPU_BACKEND="sys_gpu"; GPU_LABEL="GPU"
+        GPU_GOV_PATH="/sys/kernel/gpu/gpu_governor"
+        GPU_MIN_PATH="/sys/kernel/gpu/gpu_min_clock"
+        GPU_MAX_PATH="/sys/kernel/gpu/gpu_max_clock"
+        GPU_CUR_PATH="/sys/kernel/gpu/gpu_clock"
+        _topf="$(awk '{for(i=1;i<=NF;i++) if(($i+0)>m) m=$i+0} END{printf "%.0f", m}' /sys/kernel/gpu/gpu_available_clock /sys/kernel/gpu/gpu_freq_table 2>/dev/null)"
+        case "$_topf" in ''|0) _topf="$(read_num "$GPU_MAX_PATH" 0)" ;; esac
+        if [ "${_topf:-0}" -gt 10000000 ] 2>/dev/null; then
+            GPU_FREQ_DIV=1000000
+        elif [ "${_topf:-0}" -gt 10000 ] 2>/dev/null; then
+            GPU_FREQ_DIV=1000
+        else
+            GPU_FREQ_DIV=1
+        fi
     else
         for _df in /sys/class/devfreq/*; do
             [ -d "$_df" ] || continue
@@ -349,12 +370,12 @@ probe_hw_caps_sh() {
     for _cp in /sys/class/power_supply/battery/constant_charge_current_max /sys/class/power_supply/main/constant_charge_current_max; do
         if [ -w "$_cp" ]; then
             _cv="$(read_num "$_cp" 0)"
-            if [ "${_cv:-0}" -ge 500000 ] 2>/dev/null; then
-                CUR_MAX_PATH="$_cp"; CUR_LIMIT_SUPPORTED=1
-                STOCK_CHARGE_MAX_UA="$(read_num "$STOCK_CHG_CUR" 0)"
-                [ "${STOCK_CHARGE_MAX_UA:-0}" -ge 500000 ] 2>/dev/null || STOCK_CHARGE_MAX_UA="$_cv"
-                break
+            CUR_MAX_PATH="$_cp"; CUR_LIMIT_SUPPORTED=1
+            STOCK_CHARGE_MAX_UA="$(read_num "$STOCK_CHG_CUR" 0)"
+            if [ "${STOCK_CHARGE_MAX_UA:-0}" -lt 500000 ] 2>/dev/null && [ "${_cv:-0}" -ge 500000 ] 2>/dev/null; then
+                STOCK_CHARGE_MAX_UA="$_cv"
             fi
+            break
         fi
     done
 
@@ -399,6 +420,19 @@ load_hw_caps() {
     else
         GPU_DIR=""
     fi
+    GPU_AVAIL_GOVS_PATH=""
+    GPU_AVAIL_FREQS_PATH=""
+    if [ "$GPU_BACKEND" = "sys_gpu" ] || [ "$GPU_DIR" = "/sys/kernel/gpu" ]; then
+        [ -r /sys/kernel/gpu/gpu_available_governor ] && GPU_AVAIL_GOVS_PATH="/sys/kernel/gpu/gpu_available_governor"
+        if [ -r /sys/kernel/gpu/gpu_available_clock ]; then
+            GPU_AVAIL_FREQS_PATH="/sys/kernel/gpu/gpu_available_clock"
+        elif [ -r /sys/kernel/gpu/gpu_freq_table ]; then
+            GPU_AVAIL_FREQS_PATH="/sys/kernel/gpu/gpu_freq_table"
+        fi
+    elif [ -n "$GPU_DIR" ]; then
+        [ -r "$GPU_DIR/available_governors" ] && GPU_AVAIL_GOVS_PATH="$GPU_DIR/available_governors"
+        [ -r "$GPU_DIR/available_frequencies" ] && GPU_AVAIL_FREQS_PATH="$GPU_DIR/available_frequencies"
+    fi
     if [ -z "$CPUSET_BG_CPUS" ] || [ ! -r "$CPUSET_BG_CPUS" ]; then
         [ -r /dev/cpuset/background/cpus ] && CPUSET_BG_CPUS="/dev/cpuset/background/cpus" || CPUSET_BG_CPUS="/sys/fs/cgroup/background/cpus"
     fi
@@ -435,6 +469,26 @@ is_usb_online_sh() {
             return 0
         fi
     done
+    case "$CHG_SW_PATH" in
+        *input_suspend*)
+            if [ "$(read_num /sys/class/power_supply/usb/present 0)" = "1" ]; then
+                echo "1"
+                return 0
+            fi
+            for _pp in /sys/class/power_supply/*/present; do
+                [ -r "$_pp" ] || continue
+                _sd="${_pp%/present}"
+                _sn="${_sd##*/}"
+                case "$_sn" in battery|bms|main) continue ;; esac
+                if [ "$(read_num "$_pp" 0)" = "1" ]; then
+                    _st="$(read_str "$_sd/type")"
+                    case "$_st" in Battery|BMS|battery|bms) continue ;; esac
+                    echo "1"
+                    return 0
+                fi
+            done
+            ;;
+    esac
     _bs="$(awk -F= '$1=="POWER_SUPPLY_STATUS"{print $2}' "$BATT_UEVENT" 2>/dev/null | tr -d '\r\n')"
     if [ "$_bs" = "Charging" ] || [ "$_bs" = "Full" ]; then
         echo "1"
@@ -500,9 +554,13 @@ restore_stock_charge_cur() {
 get_conf() {
     _gc_k="$1"
     _gc_d="$2"
-    [ -f "$CONF" ] || { echo "$_gc_d"; return; }
-    _gc_v="$(awk -F= -v k="$_gc_k" '$1==k {v=substr($0, length(k)+2)} END {if (v!="") print v}' "$CONF" 2>/dev/null)"
-    [ -n "$_gc_v" ] && echo "$_gc_v" || echo "$_gc_d"
+    [ -f "$CONF" ] || { printf '%s\n' "$_gc_d"; return; }
+    _gc_v="$(GC_K="$_gc_k" awk -F= 'BEGIN{k=ENVIRON["GC_K"]} $1==k {v=substr($0, length(k)+2)} END {if (v!="") print v}' "$CONF" 2>/dev/null)"
+    if [ -n "$_gc_v" ]; then
+        printf '%s\n' "$_gc_v"
+    else
+        printf '%s\n' "$_gc_d"
+    fi
 }
 
 put_conf() {
@@ -510,14 +568,20 @@ put_conf() {
     _pc_v="$2"
     ensure_runtime_files
     cfg_lock
-    awk -F= -v k="$_pc_k" -v v="$_pc_v" '
-        BEGIN { done=0 }
+    if PC_K="$_pc_k" PC_V="$_pc_v" awk -F= '
+        BEGIN { k=ENVIRON["PC_K"]; v=ENVIRON["PC_V"]; done=0 }
         $1 == k { print k "=" v; done=1; next }
         { print $0 }
         END { if (!done) print k "=" v }
-    ' "$CONF" > "$CONF.tmp.$$" && mv -f "$CONF.tmp.$$" "$CONF"
-    chmod 644 "$CONF" 2>/dev/null
+    ' "$CONF" > "$CONF.tmp.$$" && [ -s "$CONF.tmp.$$" ]; then
+        mv -f "$CONF.tmp.$$" "$CONF"
+        chmod 644 "$CONF" 2>/dev/null
+        cfg_unlock
+        return 0
+    fi
+    rm -f "$CONF.tmp.$$" 2>/dev/null
     cfg_unlock
+    return 1
 }
 
 daemon_pid() {
@@ -578,6 +642,16 @@ apply_touch_overlay() {
         cmd overlay disable com.flow.engine.overlay.touch.responsive >/dev/null 2>&1
     fi
     echo "false"
+}
+
+# Validate strict non-negative base-10 integer (no arithmetic expr, no leading zeros) in [min, max].
+is_uint_range() {
+    case "$1" in
+        0) ;;
+        [1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9]) ;;
+        *) return 1 ;;
+    esac
+    [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
 }
 
 # Validate & normalize animation scale in [0.00, 1.50] (max 2 decimal places).
@@ -703,65 +777,67 @@ write_kernel_target() {
     case "$target" in
         cpu_little_gov)
             [ -n "$CPU_LITTLE_DIR" ] && [ -r "$CPU_LITTLE_DIR/scaling_available_governors" ] || return 1
-            grep -qw "$val" "$CPU_LITTLE_DIR/scaling_available_governors" || return 1
+            has_word_in_file "$val" "$CPU_LITTLE_DIR/scaling_available_governors" || return 1
             echo "$val" > "$CPU_LITTLE_DIR/scaling_governor" 2>/dev/null
             ;;
         cpu_little_min)
             [ -n "$CPU_LITTLE_DIR" ] && [ -r "$CPU_LITTLE_DIR/scaling_available_frequencies" ] || return 1
-            grep -qw "$val" "$CPU_LITTLE_DIR/scaling_available_frequencies" || return 1
+            has_word_in_file "$val" "$CPU_LITTLE_DIR/scaling_available_frequencies" || return 1
             echo "$val" > "$CPU_LITTLE_DIR/scaling_min_freq" 2>/dev/null
             ;;
         cpu_little_max)
             [ -n "$CPU_LITTLE_DIR" ] && [ -r "$CPU_LITTLE_DIR/scaling_available_frequencies" ] || return 1
-            grep -qw "$val" "$CPU_LITTLE_DIR/scaling_available_frequencies" || return 1
+            has_word_in_file "$val" "$CPU_LITTLE_DIR/scaling_available_frequencies" || return 1
             echo "$val" > "$CPU_LITTLE_DIR/scaling_max_freq" 2>/dev/null
             ;;
         cpu_big_gov)
             [ -n "$CPU_BIG_DIR" ] && [ -r "$CPU_BIG_DIR/scaling_available_governors" ] || return 1
-            grep -qw "$val" "$CPU_BIG_DIR/scaling_available_governors" || return 1
+            has_word_in_file "$val" "$CPU_BIG_DIR/scaling_available_governors" || return 1
             echo "$val" > "$CPU_BIG_DIR/scaling_governor" 2>/dev/null
             ;;
         cpu_big_min)
             [ -n "$CPU_BIG_DIR" ] && [ -r "$CPU_BIG_DIR/scaling_available_frequencies" ] || return 1
-            grep -qw "$val" "$CPU_BIG_DIR/scaling_available_frequencies" || return 1
+            has_word_in_file "$val" "$CPU_BIG_DIR/scaling_available_frequencies" || return 1
             echo "$val" > "$CPU_BIG_DIR/scaling_min_freq" 2>/dev/null
             ;;
         cpu_big_max)
             [ -n "$CPU_BIG_DIR" ] && [ -r "$CPU_BIG_DIR/scaling_available_frequencies" ] || return 1
-            grep -qw "$val" "$CPU_BIG_DIR/scaling_available_frequencies" || return 1
+            has_word_in_file "$val" "$CPU_BIG_DIR/scaling_available_frequencies" || return 1
             echo "$val" > "$CPU_BIG_DIR/scaling_max_freq" 2>/dev/null
             ;;
         gpu_gov)
-            [ "$GPU_AVAILABLE" = "1" ] && [ -n "$GPU_DIR" ] && [ -r "$GPU_DIR/available_governors" ] && [ -n "$GPU_GOV_PATH" ] || return 1
-            grep -qw "$val" "$GPU_DIR/available_governors" || return 1
+            [ "$GPU_AVAILABLE" = "1" ] && [ -n "$GPU_AVAIL_GOVS_PATH" ] && [ -r "$GPU_AVAIL_GOVS_PATH" ] && [ -n "$GPU_GOV_PATH" ] || return 1
+            has_word_in_file "$val" "$GPU_AVAIL_GOVS_PATH" || return 1
             echo "$val" > "$GPU_GOV_PATH" 2>/dev/null
-            if [ "$HAS_KGSL_KNOBS" = "1" ]; then
+            _g_rc=$?
+            if [ "$_g_rc" -eq 0 ] && [ "$HAS_KGSL_KNOBS" = "1" ]; then
                 if [ "$val" = "performance" ]; then
-                    echo 1 > "$KGSL_DIR/force_bus_on" 2>/dev/null
-                    echo 1 > "$KGSL_DIR/force_clk_on" 2>/dev/null
+                    echo 1 > "$KGSL_DIR/force_bus_on" 2>/dev/null || true
+                    echo 1 > "$KGSL_DIR/force_clk_on" 2>/dev/null || true
                 else
-                    echo 0 > "$KGSL_DIR/force_bus_on" 2>/dev/null
-                    echo 0 > "$KGSL_DIR/force_clk_on" 2>/dev/null
+                    echo 0 > "$KGSL_DIR/force_bus_on" 2>/dev/null || true
+                    echo 0 > "$KGSL_DIR/force_clk_on" 2>/dev/null || true
                 fi
             fi
+            return "$_g_rc"
             ;;
         gpu_min)
-            [ "$GPU_AVAILABLE" = "1" ] && [ -n "$GPU_DIR" ] && [ -r "$GPU_DIR/available_frequencies" ] && [ -n "$GPU_MIN_PATH" ] || return 1
-            grep -qw "$val" "$GPU_DIR/available_frequencies" || return 1
+            [ "$GPU_AVAILABLE" = "1" ] && [ -n "$GPU_AVAIL_FREQS_PATH" ] && [ -r "$GPU_AVAIL_FREQS_PATH" ] && [ -n "$GPU_MIN_PATH" ] || return 1
+            has_word_in_file "$val" "$GPU_AVAIL_FREQS_PATH" || return 1
             echo "$val" > "$GPU_MIN_PATH" 2>/dev/null
             ;;
         gpu_max)
-            [ "$GPU_AVAILABLE" = "1" ] && [ -n "$GPU_DIR" ] && [ -r "$GPU_DIR/available_frequencies" ] && [ -n "$GPU_MAX_PATH" ] || return 1
-            grep -qw "$val" "$GPU_DIR/available_frequencies" || return 1
+            [ "$GPU_AVAILABLE" = "1" ] && [ -n "$GPU_AVAIL_FREQS_PATH" ] && [ -r "$GPU_AVAIL_FREQS_PATH" ] && [ -n "$GPU_MAX_PATH" ] || return 1
+            has_word_in_file "$val" "$GPU_AVAIL_FREQS_PATH" || return 1
             echo "$val" > "$GPU_MAX_PATH" 2>/dev/null
             ;;
         io_sched)
             [ -n "$IO_SCHED_PATH" ] && [ -r "$IO_SCHED_PATH" ] || return 1
-            grep -qw "$val" "$IO_SCHED_PATH" || return 1
+            has_word_in_file "$val" "$IO_SCHED_PATH" || return 1
             echo "$val" > "$IO_SCHED_PATH" 2>/dev/null
             ;;
         tcp_cc)
-            grep -qw "$val" /proc/sys/net/ipv4/tcp_available_congestion_control || return 1
+            has_word_in_file "$val" /proc/sys/net/ipv4/tcp_available_congestion_control || return 1
             echo "$val" > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null
             ;;
         *)
@@ -859,10 +935,8 @@ cmd_status() {
         [ -n "$GPU_GOV_PATH" ] && gpu_gov="$(read_str "$GPU_GOV_PATH")"
         [ -n "$GPU_MIN_PATH" ] && gpu_min="$(read_num "$GPU_MIN_PATH" 0)"
         [ -n "$GPU_MAX_PATH" ] && gpu_max="$(read_num "$GPU_MAX_PATH" 0)"
-        if [ -n "$GPU_DIR" ]; then
-            gpu_govs="$(read_str "$GPU_DIR/available_governors")"
-            gpu_freqs="$(read_str "$GPU_DIR/available_frequencies")"
-        fi
+        [ -n "$GPU_AVAIL_GOVS_PATH" ] && gpu_govs="$(read_str "$GPU_AVAIL_GOVS_PATH")"
+        [ -n "$GPU_AVAIL_FREQS_PATH" ] && gpu_freqs="$(read_str "$GPU_AVAIL_FREQS_PATH")"
     fi
 
     kcal_avail="false"
@@ -1029,7 +1103,7 @@ cmd_status() {
     cat <<EOF
 {
   "ok": true,
-  "version": "v2.4.2",
+  "version": "v2.5.0",
   "daemon_pid": $dpid,
   "device": "$(json_esc "$DEVICE_NAME")",
   "sdk_int": ${SDK_INT:-0},
@@ -1240,14 +1314,18 @@ cmd_battery_details() {
             }
             END { printf "]" }'
     )"
+    [ -n "$sessions_json" ] || sessions_json="[]"
     [ -n "$hw_json" ] || hw_json="[]"
+
+    _design_mah="$(awk -F= '$1=="POWER_SUPPLY_CHARGE_FULL_DESIGN"{v=$2+0; if(v>0 && v<30000) v*=1000; printf "%.0f", v/1000.0; exit}' "$BATT_UEVENT" 2>/dev/null)"
+    [ "${_design_mah:-0}" -gt 0 ] 2>/dev/null || _design_mah=5000
 
     # 3. UID map + Android batterystats via anonymous pipes (never pass /data/adb FD to Binder)
     bs_json="$({
         pm list packages -U 2>/dev/null | cat
         echo "===FLOW_SPLIT==="
         dumpsys batterystats --charged 2>/dev/null | cat
-    } | awk '
+    } | awk -v fallback_cap="${_design_mah}" '
         function jesc(s) {
             gsub(/\\/, "\\\\", s)
             gsub(/"/, "\\\"", s)
@@ -1282,7 +1360,7 @@ cmd_battery_details() {
             p_cnt = 0
             w_cnt = 0
             on_batt = 0
-            cap_mah = 5020
+            cap_mah = fallback_cap + 0
             act_mah = 0
             umap["0"] = "root"
             umap["1000"] = "android.system"
@@ -1318,9 +1396,9 @@ cmd_battery_details() {
         }
         /^  Estimated power use \(mAh\):/ { in_pow = 1; in_wl = 0; cur = ""; next }
         /^  All partial wake locks:/ { in_wl = 1; in_pow = 0; cur = ""; next }
-        in_pow == 1 && /^  UID / {
+        in_pow == 1 && (/^  UID / || /^    Uid /) {
             line = $0
-            sub(/^  UID /, "", line)
+            sub(/^  UID |^    Uid /, "", line)
             colon = index(line, ":")
             if (colon > 0) {
                 ukey = substr(line, 1, colon - 1)
@@ -1408,22 +1486,13 @@ cmd_battery_details() {
             next
         }
         END {
-            tot_est = 0
-            tot_w = 0
-            for (u in seen) {
-                if (u ~ /^u0a/) {
-                    tot_est += est[u] + 0
-                    tot_w += cpu_w[u] + 0
-                }
-            }
-            rem = (act_mah * 0.88 > tot_est) ? (act_mah * 0.88 - tot_est) : 0
             sum_u_mah = 0
             sum_launches = 0
             sum_data_b = 0
 
             for (u in seen) {
                 if (!(u ~ /^u0a/)) continue
-                bmah = (est[u] + 0) + ((tot_w > 0) ? (rem * ((cpu_w[u] + 0) / tot_w)) : 0)
+                bmah = est[u] + 0
                 fgt = (fg_top[u] > 0) ? fg_top[u] : (fg_act[u] + 0)
                 fgst = fgs[u] + 0
                 bgo = bg_only[u] + 0
@@ -1502,6 +1571,7 @@ cmd_battery_details() {
             printf "]"
         }
     ')"
+    [ -n "$bs_json" ] || bs_json='"app_summary":{},"app_power":[],"partial_wakelocks":[]'
 
     cat <<EOF
 {
@@ -1522,7 +1592,7 @@ cmd_set_conf() {
             [ "$val" = "0" ] || [ "$val" = "1" ] && valid=1
             ;;
         clean_sched_days)
-            [ "$val" -ge 1 ] 2>/dev/null && [ "$val" -le 30 ] 2>/dev/null && valid=1
+            is_uint_range "$val" 1 30 && valid=1
             ;;
         ui_lang)
             case "$val" in en|id) valid=1 ;; esac
@@ -1536,28 +1606,28 @@ cmd_set_conf() {
             case "$val" in daily|extreme) valid=1 ;; esac
             ;;
         battery_saver_auto_pct)
-            [ "$val" -ge 10 ] 2>/dev/null && [ "$val" -le 40 ] 2>/dev/null && valid=1
+            is_uint_range "$val" 10 40 && valid=1
             ;;
         hibernator_mode)
             case "$val" in deep|soft) valid=1 ;; esac
             ;;
         hibernator_delay_min)
-            [ "$val" -ge 1 ] 2>/dev/null && [ "$val" -le 30 ] 2>/dev/null && valid=1
+            is_uint_range "$val" 1 30 && valid=1
             ;;
         charge_limit_stop)
-            [ "$val" -ge 50 ] 2>/dev/null && [ "$val" -le 99 ] 2>/dev/null && valid=1
+            is_uint_range "$val" 50 99 && valid=1
             ;;
         charge_limit_resume)
-            [ "$val" -ge 20 ] 2>/dev/null && [ "$val" -le 98 ] 2>/dev/null && valid=1
+            is_uint_range "$val" 20 98 && valid=1
             ;;
         charge_temp_limit_c)
-            [ "$val" -ge 36 ] 2>/dev/null && [ "$val" -le 48 ] 2>/dev/null && valid=1
+            is_uint_range "$val" 36 48 && valid=1
             ;;
         temp_warn_c)
-            [ "$val" -ge 38 ] 2>/dev/null && [ "$val" -le 50 ] 2>/dev/null && valid=1
+            is_uint_range "$val" 38 50 && valid=1
             ;;
         charge_current_limit_ma)
-            if [ "$val" = "0" ] || ([ "$val" -ge 500 ] 2>/dev/null && [ "$val" -le 12000 ] 2>/dev/null); then valid=1; fi
+            if [ "$val" = "0" ] || is_uint_range "$val" 500 12000; then valid=1; fi
             ;;
         game_mode_level)
             [ "$val" = "max" ] && val="competitive"
@@ -1580,6 +1650,22 @@ cmd_set_conf() {
             ;;
     esac
     [ "$valid" = "1" ] || { echo '{"ok":false,"err":"invalid_value"}'; return 1; }
+    if [ "$key" = "charge_limit_stop" ]; then
+        _cur_res="$(get_conf charge_limit_resume 70)"
+        case "$_cur_res" in ''|*[!0-9]*) _cur_res=70 ;; esac
+        if [ "$_cur_res" -ge "$val" ] 2>/dev/null; then
+            _new_res=$((val - 2))
+            [ "$_new_res" -lt 20 ] && _new_res=20
+            put_conf "charge_limit_resume" "$_new_res"
+        fi
+    elif [ "$key" = "charge_limit_resume" ]; then
+        _cur_stop="$(get_conf charge_limit_stop 80)"
+        case "$_cur_stop" in ''|*[!0-9]*) _cur_stop=80 ;; esac
+        if [ "$val" -ge "$_cur_stop" ] 2>/dev/null; then
+            val=$((_cur_stop - 2))
+            [ "$val" -lt 20 ] && val=20
+        fi
+    fi
     put_conf "$key" "$val"
     pending="$(apply_rom_key "$key" "$val")"
     if [ "$key" = "bypass_notify" ] && [ "$val" = "0" ]; then
@@ -1600,31 +1686,52 @@ cmd_set_conf() {
     if [ "$key" = "adblock_enabled" ]; then
         cmd_adblock_apply >/dev/null 2>&1 || true
     fi
-    echo "{\"ok\":true,\"key\":\"$(json_esc "$key")\",\"value\":\"$(json_esc "$val")\",\"pending_reboot\":$pending}"
+    printf '%s\n' "{\"ok\":true,\"key\":\"$(json_esc "$key")\",\"value\":\"$(json_esc "$val")\",\"pending_reboot\":$pending}"
 }
 
 cmd_set_kernel() {
     _sk_t="$1"; _sk_v="$2"
-    write_kernel_target "$_sk_t" "$_sk_v" || { echo '{"ok":false,"err":"invalid_kernel_value"}'; return 1; }
+    write_kernel_target "$_sk_t" "$_sk_v" || { printf '%s\n' '{"ok":false,"err":"invalid_kernel_value"}'; return 1; }
+    if [ "$(get_conf kernel_profile flow_default)" != "custom" ] && [ -r "$STOCK_TUNING" ]; then
+        while IFS='=' read -r _stk _stv; do
+            [ -n "$_stk" ] && [ -n "$_stv" ] || continue
+            case "$_stk" in
+                cpu_little_gov|cpu_little_min|cpu_little_max|cpu_big_gov|cpu_big_min|cpu_big_max|gpu_gov|gpu_min|gpu_max|io_sched|tcp_cc)
+                    [ -n "$(get_conf "$_stk" "")" ] || put_conf "$_stk" "$_stv"
+                    ;;
+            esac
+        done < "$STOCK_TUNING"
+    fi
     put_conf "kernel_profile" "custom"
     put_conf "$_sk_t" "$_sk_v"
-    echo "{\"ok\":true,\"target\":\"$(json_esc "$_sk_t")\",\"value\":\"$(json_esc "$_sk_v")\"}"
+    printf '%s\n' "{\"ok\":true,\"target\":\"$(json_esc "$_sk_t")\",\"value\":\"$(json_esc "$_sk_v")\"}"
 }
 
 cmd_restore_flow_kernel() {
     if [ -r "$STOCK_TUNING" ]; then
-        while IFS='=' read -r _sk _sv; do
-            [ -n "$_sk" ] && [ -n "$_sv" ] || continue
-            case "$_sk" in
-                cpu_little_gov|cpu_little_min|cpu_little_max|cpu_big_gov|cpu_big_min|cpu_big_max|gpu_gov|gpu_min|gpu_max|io_sched|tcp_cc)
-                    write_kernel_target "$_sk" "$_sv" >/dev/null 2>&1 || true
-                    put_conf "$_sk" "$_sv"
-                    ;;
-            esac
-        done < "$STOCK_TUNING"
+        for _pass in gov_max min_other; do
+            while IFS='=' read -r _sk _sv; do
+                [ -n "$_sk" ] && [ -n "$_sv" ] || continue
+                if [ "$_pass" = "gov_max" ]; then
+                    case "$_sk" in
+                        cpu_little_gov|cpu_little_max|cpu_big_gov|cpu_big_max|gpu_gov|gpu_max|io_sched|tcp_cc)
+                            write_kernel_target "$_sk" "$_sv" >/dev/null 2>&1 || true
+                            put_conf "$_sk" "$_sv"
+                            ;;
+                    esac
+                else
+                    case "$_sk" in
+                        cpu_little_min|cpu_big_min|gpu_min)
+                            write_kernel_target "$_sk" "$_sv" >/dev/null 2>&1 || true
+                            put_conf "$_sk" "$_sv"
+                            ;;
+                    esac
+                fi
+            done < "$STOCK_TUNING"
+        done
         if [ "$HAS_KGSL_KNOBS" = "1" ]; then
-            echo 0 > "$KGSL_DIR/force_bus_on" 2>/dev/null
-            echo 0 > "$KGSL_DIR/force_clk_on" 2>/dev/null
+            echo 0 > "$KGSL_DIR/force_bus_on" 2>/dev/null || true
+            echo 0 > "$KGSL_DIR/force_clk_on" 2>/dev/null || true
         fi
         put_conf kernel_profile flow_default
         echo '{"ok":true}'
@@ -1668,13 +1775,17 @@ cmd_restore_flow_kernel() {
 
 cmd_set_kcal() {
     r="$1"; g="$2"; b="$3"; sat="$4"; cont="$5"; val="$6"; preset="${7:-custom}"
+    case "$preset" in
+        stock|vivid|warm|crisp|custom) ;;
+        *) printf '%s\n' '{"ok":false,"err":"invalid_preset"}'; return 1 ;;
+    esac
     for c in "$r" "$g" "$b"; do
-        [ "$c" -ge 20 ] 2>/dev/null && [ "$c" -le 256 ] 2>/dev/null || { echo '{"ok":false,"err":"invalid_rgb"}'; return 1; }
+        is_uint_range "$c" 20 256 || { printf '%s\n' '{"ok":false,"err":"invalid_rgb"}'; return 1; }
     done
     for p in "$sat" "$cont" "$val"; do
-        [ "$p" -ge 128 ] 2>/dev/null && [ "$p" -le 383 ] 2>/dev/null || { echo '{"ok":false,"err":"invalid_kcal_param"}'; return 1; }
+        is_uint_range "$p" 128 383 || { printf '%s\n' '{"ok":false,"err":"invalid_kcal_param"}'; return 1; }
     done
-    write_kcal_values "$r" "$g" "$b" "$sat" "$cont" "$val" || { echo '{"ok":false,"err":"kcal_unsupported"}'; return 1; }
+    write_kcal_values "$r" "$g" "$b" "$sat" "$cont" "$val" || { printf '%s\n' '{"ok":false,"err":"kcal_unsupported"}'; return 1; }
     put_conf kcal_preset "$preset"
     put_conf kcal_r "$r"
     put_conf kcal_g "$g"
@@ -1794,12 +1905,12 @@ cmd_game_downscale() {
     printf '%s' "$pkg" | grep -qE '^[a-zA-Z0-9._]+$' || { echo '{"ok":false,"err":"invalid_pkg"}'; return 1; }
     case "$scale" in
         1.0|disable)
-            cmd game set --downscale disable "$pkg" >/dev/null 2>&1
-            cmd game reset "$pkg" >/dev/null 2>&1
+            cmd game set --downscale disable "$pkg" >/dev/null 2>&1 &&
+                cmd game reset "$pkg" >/dev/null 2>&1 || { echo '{"ok":false,"err":"game_cmd_failed"}'; return 1; }
             ;;
-        0.9|0.85|0.8|0.75|0.7)
-            cmd game set --downscale "$scale" "$pkg" >/dev/null 2>&1
-            cmd game mode custom "$pkg" >/dev/null 2>&1
+        0.9|0.85|0.8|0.75|0.7|0.65)
+            cmd game set --downscale "$scale" "$pkg" >/dev/null 2>&1 &&
+                cmd game mode custom "$pkg" >/dev/null 2>&1 || { echo '{"ok":false,"err":"game_cmd_failed"}'; return 1; }
             ;;
         *)
             echo '{"ok":false,"err":"invalid_scale"}'; return 1
@@ -1902,7 +2013,7 @@ EOF
             awk -F= '$1=="did_low_power"{print "did_low_power=0";next}{print}' "$SAVER_SNAP" > "$SAVER_SNAP.tmp.$$" && mv -f "$SAVER_SNAP.tmp.$$" "$SAVER_SNAP"
         fi
     fi
-    echo "{\"ok\":true,\"level\":\"$(json_esc "$lvl")\"}"
+    printf '%s\n' "{\"ok\":true,\"level\":\"$(json_esc "$lvl")\"}"
 }
 
 cmd_saver_restore() {
@@ -2068,6 +2179,7 @@ cmd_hibernate_state() {
             printf "]"
         }
     ')"
+    [ -n "$bs_json" ] || bs_json='"app_summary":{},"app_power":[],"partial_wakelocks":[]'
     [ -n "$run_json" ] || run_json="[]"
 
     l_ts=0; l_cnt=0; l_mode="$(get_conf hibernator_mode deep)"
@@ -2077,7 +2189,7 @@ cmd_hibernate_state() {
         case "$l_cnt" in ''|*[!0-9]*) l_cnt=0 ;; esac
         [ -n "$l_mode" ] || l_mode="$(get_conf hibernator_mode deep)"
     fi
-    echo "{\"ok\":true,\"apps\":$apps_json,\"frozen\":$frz_json,\"running\":$run_json,\"last_ts\":$l_ts,\"last_count\":$l_cnt,\"last_mode\":\"$(json_esc "$l_mode")\"}"
+    printf '%s\n' "{\"ok\":true,\"apps\":$apps_json,\"frozen\":$frz_json,\"running\":$run_json,\"last_ts\":$l_ts,\"last_count\":$l_cnt,\"last_mode\":\"$(json_esc "$l_mode")\"}"
 }
 
 cmd_freeze_toggle() {
@@ -2242,7 +2354,8 @@ cmd_hibernate_now() {
         fg_list="$(while read -r pid; do
             [ -n "$pid" ] || continue
             [ -r "/proc/$pid/oom_score_adj" ] && read -r adj < "/proc/$pid/oom_score_adj" 2>/dev/null || continue
-            [ "$adj" = "0" ] || continue
+            case "$adj" in ''|*[!-0-9]*|-) continue ;; esac
+            [ "$adj" -le 200 ] 2>/dev/null || continue
             cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | awk '{print $1}')"
             cmd="${cmd%%:*}"
             [ -n "$cmd" ] && echo "$cmd"
@@ -2252,11 +2365,14 @@ cmd_hibernate_now() {
     med_list=""
     if [ "$skip_media" = "1" ]; then
         med_list="$(dumpsys media_session 2>/dev/null | cat | awk '
+            BEGIN { act = -1 }
             /package=/ {
                 s=$0; sub(/.*package=/, "", s); sub(/[^a-zA-Z0-9._].*/, "", s)
-                cur=s
+                cur=s; act=-1
             }
-            /state=PlaybackState/ && (/state=PLAYING/ || /state=3[,)]/) {
+            /active=true/ { act = 1 }
+            /active=false/ { act = 0 }
+            /state=PlaybackState/ && act != 0 && (/state=PLAYING/ || /state=BUFFERING/ || /state=3[,)]/ || /state=6[,)]/) {
                 if (cur != "" && !(cur in mp)) { mp[cur]=1; print cur }
             }
         ')"
@@ -2328,7 +2444,8 @@ cmd_hibernate_now() {
     done
 
     now_ts="$(date +%s 2>/dev/null || echo 0)"
-    printf '%s|%s|%s|%s|%s\n' "$now_ts" "$hibernated" "$mode" "$skipped_fg" "$skipped_media" > "$HIB_LAST" 2>/dev/null
+    printf '%s|%s|%s|%s|%s\n' "$now_ts" "$hibernated" "$mode" "$skipped_fg" "$skipped_media" > "$HIB_LAST.tmp.$$" 2>/dev/null && mv -f "$HIB_LAST.tmp.$$" "$HIB_LAST" 2>/dev/null
+    chmod 644 "$HIB_LAST" 2>/dev/null || true
     echo "{\"ok\":true,\"mode\":\"$mode\",\"hibernated\":$hibernated,\"failed\":$failed,\"skipped_fg\":$skipped_fg,\"skipped_media\":$skipped_media,\"already_idle\":$already_idle,\"total_listed\":$total_listed}"
 }
 
@@ -2401,6 +2518,7 @@ cmd_test_bypass() {
     touch "$bypass_lock"
     orig="$(read_str "$CHG_SW_PATH")"
     [ -n "$orig" ] || orig="${CHG_SW_EN:-1}"
+    trap 'echo "$orig" > "$CHG_SW_PATH" 2>/dev/null; rm -f "$bypass_lock"' EXIT INT TERM
 
     if [ "$orig" != "${CHG_SW_EN:-1}" ]; then
         set_charging_enabled_sh 1
@@ -2423,6 +2541,7 @@ cmd_test_bypass() {
 
     echo "$orig" > "$CHG_SW_PATH" 2>/dev/null
     rm -f "$bypass_lock"
+    trap - EXIT INT TERM
 
     abs_ma="${during_ma#-}"
     verdict="unsupported"
@@ -2432,7 +2551,7 @@ cmd_test_bypass() {
         verdict="partial"
     fi
 
-    echo "{\"ok\":true,\"verdict\":\"$verdict\",\"before_ma\":$before_ma,\"during_ma\":$during_ma,\"usb_online\":$during_usb,\"status\":\"$(json_esc "$during_status")\",\"node\":\"$(json_esc "${CHG_SW_LABEL:-none}")\"}"
+    printf '%s\n' "{\"ok\":true,\"verdict\":\"$verdict\",\"before_ma\":$before_ma,\"during_ma\":$during_ma,\"usb_online\":$during_usb,\"status\":\"$(json_esc "$during_status")\",\"node\":\"$(json_esc "${CHG_SW_LABEL:-none}")\"}"
 }
 
 cmd_apply_overlays() {
@@ -2495,9 +2614,9 @@ cmd_apply_boot() {
     # Kernel FKM Settings (NEVER overwrite Flow-Kernel when flow_default)
     kprof="$(get_conf kernel_profile flow_default)"
     if [ "$kprof" = "custom" ]; then
-        for t in cpu_little_gov cpu_little_min cpu_little_max cpu_big_gov cpu_big_min cpu_big_max gpu_gov gpu_min gpu_max io_sched tcp_cc; do
+        for t in cpu_little_gov cpu_little_max cpu_little_min cpu_big_gov cpu_big_max cpu_big_min gpu_gov gpu_max gpu_min io_sched tcp_cc; do
             v="$(get_conf "$t" "")"
-            [ -n "$v" ] && write_kernel_target "$t" "$v"
+            [ -n "$v" ] && write_kernel_target "$t" "$v" >/dev/null 2>&1 || true
         done
     fi
     [ "$(get_conf firewall_enabled 0)" = "1" ] && cmd_firewall_apply >/dev/null 2>&1 || true
@@ -2643,7 +2762,7 @@ clear_bypass_ui() {
     if stage_notify_dex; then
         su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear" >/dev/null 2>&1
         cmd notification list 2>/dev/null | grep "|flow_bypass|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
-            [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$_pkg' 'flow_bypass' '$_id'" >/dev/null 2>&1
+            [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_bypass' '$(sh_sq "$_id")'" >/dev/null 2>&1
         done
     fi
 }
@@ -2652,9 +2771,31 @@ clear_saver_ui() {
     if stage_notify_dex; then
         su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_saver" >/dev/null 2>&1
         cmd notification list 2>/dev/null | grep "|flow_saver|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
-            [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$_pkg' 'flow_saver' '$_id'" >/dev/null 2>&1
+            [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_saver' '$(sh_sq "$_id")'" >/dev/null 2>&1
         done
     fi
+}
+
+send_companion_alert() {
+    _ca_kind="$1"
+    _ca_title="$2"
+    _ca_body="$3"
+    _ca_tab="$4"
+    pm path com.flow.monitor.ui >/dev/null 2>&1 || return 1
+    if [ -n "$_ca_title" ]; then
+        _ca_res="$(am broadcast --user 0 --include-stopped-packages -n com.flow.monitor.ui/.FlowAlertReceiver \
+            --es kind "$_ca_kind" \
+            --es title "$_ca_title" \
+            --es body "$_ca_body" \
+            --es tab "${_ca_tab:-power:pwr-charge}" 2>/dev/null)"
+    else
+        _ca_res="$(am broadcast --user 0 --include-stopped-packages -n com.flow.monitor.ui/.FlowAlertReceiver \
+            --es kind "$_ca_kind" 2>/dev/null)"
+    fi
+    case "$_ca_res" in
+        *"result=1"*) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 cmd_notify_saver() {
@@ -2786,10 +2927,11 @@ cmd_notify_temp_warn() {
     ct="${3:-0}"
     lim="${4:-43}"
     if [ "$action" = "clear" ] || [ "$action" = "off" ]; then
+        send_companion_alert clear_warn "" "" "" >/dev/null 2>&1 || true
         if stage_notify_dex; then
             su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_warn" >/dev/null 2>&1
             cmd notification list 2>/dev/null | grep "|flow_temp_warn|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
-                [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$_pkg' 'flow_temp_warn' '$_id'" >/dev/null 2>&1
+                [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_temp_warn' '$(sh_sq "$_id")'" >/dev/null 2>&1
             done
         fi
         echo '{"ok":true,"cleared":true}'
@@ -2801,16 +2943,20 @@ cmd_notify_temp_warn() {
         _ccls="${CLICK_CLS:--}"
         _title="Battery Overheat Alert (${bt}°C)"
         _body="Battery reached ${bt}°C (CPU ${ct}°C), exceeding ${lim}°C threshold. Consider reducing load or cooling device."
+        if send_companion_alert temp_warn "$_title" "$_body" "power:pwr-charge"; then
+            echo '{"ok":true,"warned":true,"via":"companion"}'
+            return 0
+        fi
         _qt="$(sh_sq "$_title")"
         _qb="$(sh_sq "$_body")"
         _qp="$(sh_sq "$_cpkg")"
         _qc="$(sh_sq "$_ccls")"
         if stage_notify_dex && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify warn '$_qt' '$_qb' '$_qp' '$_qc' 'power:pwr-charge'" >/dev/null 2>&1; then
-            echo '{"ok":true,"warned":true}'
+            echo '{"ok":true,"warned":true,"via":"flow_notify"}'
             return 0
         fi
         su 2000 -c "cmd notification post -S bigtext -t '$_qt' -i @android:drawable/stat_sys_warning flow_temp_warn '$_qb'" >/dev/null 2>&1
-        echo '{"ok":true,"warned":true}'
+        echo '{"ok":true,"warned":true,"via":"cmd"}'
         return 0
     fi
     echo '{"ok":false,"err":"invalid_temp_warn_action"}'
@@ -2830,6 +2976,7 @@ cmd_notify_charge_alert() {
 
     case "$action" in
         clear_full)
+            send_companion_alert clear_full "" "" "" >/dev/null 2>&1 || true
             if stage_notify_dex; then
                 su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_charge_full" >/dev/null 2>&1
                 cmd notification list 2>/dev/null | grep "|flow_charge_full|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
@@ -2840,6 +2987,7 @@ cmd_notify_charge_alert() {
             return 0
             ;;
         clear_limit)
+            send_companion_alert clear_limit "" "" "" >/dev/null 2>&1 || true
             if stage_notify_dex; then
                 su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_charge_limit" >/dev/null 2>&1
                 cmd notification list 2>/dev/null | grep "|flow_charge_limit|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
@@ -2850,8 +2998,12 @@ cmd_notify_charge_alert() {
             return 0
             ;;
         clear_all)
+            send_companion_alert clear_all "" "" "" >/dev/null 2>&1 || true
             if stage_notify_dex; then
                 su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_charge_alerts" >/dev/null 2>&1
+                cmd notification list 2>/dev/null | grep -E '\|(flow_charge_full|flow_charge_limit)\|' | while IFS='|' read -r _u _pkg _id _tag _uid; do
+                    [ -n "$_pkg" ] && [ -n "$_id" ] && [ -n "$_tag" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' '$(sh_sq "$_tag")' '$(sh_sq "$_id")'" >/dev/null 2>&1
+                done
             fi
             echo '{"ok":true,"cleared":"all"}'
             return 0
@@ -2861,22 +3013,26 @@ cmd_notify_charge_alert() {
             _cpkg="${CLICK_PKG:--}"
             _ccls="${CLICK_CLS:--}"
             if [ "$_lang" = "id" ]; then
-                _title="Baterai Penuh 100% (0 mA)"
-                _body="Pengisian baterai sudah penuh ${soc}% dan arus masuk 0 mA (${ma} mA). Charger aman dicabut."
+                _title="Baterai Penuh ${soc}% (${ma} mA)"
+                _body="Pengisian baterai sudah penuh ${soc}% dengan arus saat ini ${ma} mA. Charger aman dicabut."
             else
-                _title="Battery Full 100% (0 mA)"
-                _body="Battery reached ${soc}% and charging current dropped to 0 mA (${ma} mA). Safe to unplug charger."
+                _title="Battery Full ${soc}% (${ma} mA)"
+                _body="Battery reached ${soc}% with current ${ma} mA. Safe to unplug charger."
+            fi
+            if send_companion_alert charge_full "$_title" "$_body" "power:pwr-charge"; then
+                echo '{"ok":true,"alert":"full","via":"companion"}'
+                return 0
             fi
             _qt="$(sh_sq "$_title")"
             _qb="$(sh_sq "$_body")"
             _qp="$(sh_sq "$_cpkg")"
             _qc="$(sh_sq "$_ccls")"
             if stage_notify_dex && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify charge_full '$_qt' '$_qb' '$_qp' '$_qc' 'power:pwr-charge'" >/dev/null 2>&1; then
-                echo '{"ok":true,"alert":"full"}'
+                echo '{"ok":true,"alert":"full","via":"flow_notify"}'
                 return 0
             fi
             su 2000 -c "cmd notification post -S bigtext -t '$_qt' -i @android:drawable/ic_lock_idle_charging flow_charge_full '$_qb'" >/dev/null 2>&1
-            echo '{"ok":true,"alert":"full"}'
+            echo '{"ok":true,"alert":"full","via":"cmd"}'
             return 0
             ;;
         limit)
@@ -2890,16 +3046,20 @@ cmd_notify_charge_alert() {
                 _title="Charge Limit Reached (${target}%)"
                 _body="Battery reached your ${target}% limit (now ${soc}% • ${ma} mA) and charging stopped automatically. Safe to unplug."
             fi
+            if send_companion_alert charge_limit "$_title" "$_body" "power:pwr-charge"; then
+                echo '{"ok":true,"alert":"limit","via":"companion"}'
+                return 0
+            fi
             _qt="$(sh_sq "$_title")"
             _qb="$(sh_sq "$_body")"
             _qp="$(sh_sq "$_cpkg")"
             _qc="$(sh_sq "$_ccls")"
             if stage_notify_dex && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify charge_limit '$_qt' '$_qb' '$_qp' '$_qc' 'power:pwr-charge'" >/dev/null 2>&1; then
-                echo '{"ok":true,"alert":"limit"}'
+                echo '{"ok":true,"alert":"limit","via":"flow_notify"}'
                 return 0
             fi
             su 2000 -c "cmd notification post -S bigtext -t '$_qt' -i @android:drawable/ic_lock_idle_charging flow_charge_limit '$_qb'" >/dev/null 2>&1
-            echo '{"ok":true,"alert":"limit"}'
+            echo '{"ok":true,"alert":"limit","via":"cmd"}'
             return 0
             ;;
     esac
@@ -3013,14 +3173,62 @@ cmd_export_config() {
         }
         END { printf "]" }' "$HIBLIST")"
 
+    fw_json="[]"
+    [ -s "$FW_RULES" ] && fw_json="$(awk '
+        BEGIN { printf "["; first=1 }
+        NF>=3 && !/^#/ {
+            line = $1 "\t" ($2+0) "\t" ($3+0)
+            gsub(/\r/, "", line)
+            gsub(/\\/, "\\\\", line); gsub(/"/, "\\\"", line)
+            if (!first) printf ","
+            first=0
+            printf "\"%s\"", line
+        }
+        END { printf "]" }' "$FW_RULES")"
+
+    adbw_json="[]"
+    [ -s "$ADB_WL" ] && adbw_json="$(awk '
+        BEGIN { printf "["; first=1 }
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        {
+            d=$0
+            gsub(/^[[:space:]]+|[[:space:]]+$|\r/, "", d)
+            if (d != "") {
+                gsub(/\\/, "\\\\", d); gsub(/"/, "\\\"", d)
+                if (!first) printf ","
+                first=0
+                printf "\"%s\"", d
+            }
+        }
+        END { printf "]" }' "$ADB_WL")"
+
+    autob_json="[]"
+    [ -s "$AUTOSTART_LIST" ] && autob_json="$(awk '
+        BEGIN { printf "["; first=1 }
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        {
+            a=$0
+            gsub(/^[[:space:]]+|[[:space:]]+$|\r/, "", a)
+            if (a != "") {
+                gsub(/\\/, "\\\\", a); gsub(/"/, "\\\"", a)
+                if (!first) printf ","
+                first=0
+                printf "\"%s\"", a
+            }
+        }
+        END { printf "]" }' "$AUTOSTART_LIST")"
+
     cat <<EOF > "$out.tmp"
 {
   "flow_engine_backup": true,
-  "version": "v2.4.2",
+  "version": "v2.5.0",
   "exported_at": $now_ts,
   "config": $cfg_json,
   "gamelist": $glist_json,
-  "hibernatelist": $hlist_json
+  "hibernatelist": $hlist_json,
+  "firewall_rules": $fw_json,
+  "adblock_whitelist": $adbw_json,
+  "autostart_blocked": $autob_json
 }
 EOF
     if [ $? -ne 0 ] || [ ! -s "$out.tmp" ]; then
@@ -3034,7 +3242,7 @@ EOF
     k_cnt="$(awk -F= '!/^[[:space:]]*#/ && NF>=2 {c++} END{print c+0}' "$CONF")"
     g_cnt="$(awk '!/^[[:space:]]*#/ && NF>=1 {c++} END{print c+0}' "$GLIST")"
     h_cnt="$(awk '!/^[[:space:]]*#/ && NF>=1 {c++} END{print c+0}' "$HIBLIST")"
-    echo "{\"ok\":true,\"path\":\"$(json_esc "$out")\",\"keys\":$k_cnt,\"games\":$g_cnt,\"hib_apps\":$h_cnt}"
+    printf '%s\n' "{\"ok\":true,\"path\":\"$(json_esc "$out")\",\"keys\":$k_cnt,\"games\":$g_cnt,\"hib_apps\":$h_cnt}"
 }
 
 cmd_import_config() {
@@ -3056,69 +3264,87 @@ cmd_import_config() {
     fi
 
     has_glist=0
-    if grep -q '"gamelist"[[:space:]]*:' "$inp" 2>/dev/null; then
-        has_glist=1
-    fi
+    grep -q '"gamelist"[[:space:]]*:' "$inp" 2>/dev/null && has_glist=1
     has_hlist=0
-    if grep -q '"hibernatelist"[[:space:]]*:' "$inp" 2>/dev/null; then
-        has_hlist=1
-    fi
+    grep -q '"hibernatelist"[[:space:]]*:' "$inp" 2>/dev/null && has_hlist=1
+    has_fw=0
+    grep -q '"firewall_rules"[[:space:]]*:' "$inp" 2>/dev/null && has_fw=1
+    has_adbw=0
+    grep -q '"adblock_whitelist"[[:space:]]*:' "$inp" 2>/dev/null && has_adbw=1
+    has_autob=0
+    grep -q '"autostart_blocked"[[:space:]]*:' "$inp" 2>/dev/null && has_autob=1
 
     parsed="$(awk '
-        BEGIN { sec="" }
-        {
-            s = $0
-            if (match(s, /"config"[[:space:]]*:[[:space:]]*\{/)) {
-                sec = "cfg"
-                s = substr(s, RSTART + RLENGTH)
-            }
-            if (match(s, /"gamelist"[[:space:]]*:[[:space:]]*\[/)) {
-                sec = "game"
-                s = substr(s, RSTART + RLENGTH)
-            }
-            if (match(s, /"hibernatelist"[[:space:]]*:[[:space:]]*\[/)) {
-                sec = "hib"
-                s = substr(s, RSTART + RLENGTH)
-            }
-            if (sec == "cfg") {
-                tmp = s
-                sub(/\}.*/, "", tmp)
-                while (match(tmp, /"[^"]+"[[:space:]]*:[[:space:]]*("[^"]*"|[0-9.-]+)/)) {
-                    pair = substr(tmp, RSTART, RLENGTH)
-                    tmp = substr(tmp, RSTART + RLENGTH)
-                    colon = index(pair, ":")
-                    kpart = substr(pair, 1, colon - 1)
-                    vpart = substr(pair, colon + 1)
-                    gsub(/^[[:space:]]*"|"[[:space:]]*$/, "", kpart)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", vpart)
-                    gsub(/^"|"$/, "", vpart)
-                    if (kpart != "" && vpart != "") print "C:" kpart "=" vpart
+        function extract_block(buf, key, opench, closech,   pat,pos,subb,i,n,ch,in_s,esc,depth) {
+            pat = "\"" key "\"[[:space:]]*:"
+            if (!match(buf, pat)) return ""
+            subb = substr(buf, RSTART + RLENGTH)
+            sub(/^[[:space:]\n\r]*/, "", subb)
+            if (substr(subb, 1, 1) != opench) return ""
+            subb = substr(subb, 2)
+            n = length(subb)
+            in_s = 0; esc = 0; depth = 1
+            for (i = 1; i <= n; i++) {
+                ch = substr(subb, i, 1)
+                if (esc) { esc = 0; continue }
+                if (in_s) {
+                    if (ch == "\\") esc = 1
+                    else if (ch == "\"") in_s = 0
+                } else {
+                    if (ch == "\"") in_s = 1
+                    else if (ch == opench) depth++
+                    else if (ch == closech) {
+                        depth--
+                        if (depth == 0) return substr(subb, 1, i - 1)
+                    }
                 }
-                if (s ~ /\}/) sec = ""
             }
-            if (sec == "game" || sec == "hib") {
-                pfx = (sec == "game") ? "G:" : "H:"
-                tmp = s
-                sub(/\].*/, "", tmp)
-                while (match(tmp, /"[a-zA-Z0-9._:]+"/)) {
-                    g = substr(tmp, RSTART + 1, RLENGTH - 2)
-                    tmp = substr(tmp, RSTART + RLENGTH)
-                    print pfx g
-                }
-                if (s ~ /\]/) sec = ""
+            return ""
+        }
+        function emit_array(arr_s, pfx,   tmp,g) {
+            tmp = arr_s
+            while (match(tmp, /"([^"\\]|\\.)*"/)) {
+                g = substr(tmp, RSTART + 1, RLENGTH - 2)
+                tmp = substr(tmp, RSTART + RLENGTH)
+                gsub(/\\t/, "\t", g)
+                gsub(/\\"/, "\"", g)
+                gsub(/\\\\/, "\\", g)
+                if (g != "") print pfx g
             }
+        }
+        { all = (NR == 1) ? $0 : (all "\n" $0) }
+        END {
+            cfg_s = extract_block(all, "config", "{", "}")
+            tmp = cfg_s
+            while (match(tmp, /"[^"]+"[[:space:]]*:[[:space:]]*("([^"\\]|\\.)*"|[0-9.-]+)/)) {
+                pair = substr(tmp, RSTART, RLENGTH)
+                tmp = substr(tmp, RSTART + RLENGTH)
+                colon = index(pair, ":")
+                kpart = substr(pair, 1, colon - 1)
+                vpart = substr(pair, colon + 1)
+                gsub(/^[[:space:]]*"|"[[:space:]]*$/, "", kpart)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", vpart)
+                gsub(/^"|"$/, "", vpart)
+                gsub(/\\"/, "\"", vpart)
+                gsub(/\\\\/, "\\", vpart)
+                if (kpart != "" && vpart != "") print "C:" kpart "=" vpart
+            }
+            emit_array(extract_block(all, "gamelist", "[", "]"), "G:")
+            emit_array(extract_block(all, "hibernatelist", "[", "]"), "H:")
+            emit_array(extract_block(all, "firewall_rules", "[", "]"), "F:")
+            emit_array(extract_block(all, "adblock_whitelist", "[", "]"), "W:")
+            emit_array(extract_block(all, "autostart_blocked", "[", "]"), "A:")
         }
     ' "$inp")"
 
     restored_keys=0
     restored_games=0
     restored_hib=0
-    if [ "$has_glist" = "1" ]; then
-        printf '# Restored by Flow Engine\n' > "$GLIST.tmp.$$"
-    fi
-    if [ "$has_hlist" = "1" ]; then
-        printf '# Flow Hibernator App List (one package per line)\n' > "$HIBLIST.tmp.$$"
-    fi
+    [ "$has_glist" = "1" ] && printf '# Restored by Flow Engine\n' > "$GLIST.tmp.$$"
+    [ "$has_hlist" = "1" ] && printf '# Flow Hibernator App List (one package per line)\n' > "$HIBLIST.tmp.$$"
+    [ "$has_fw" = "1" ] && : > "$FW_RULES.tmp.$$"
+    [ "$has_adbw" = "1" ] && { adblock_ensure_files; : > "$ADB_WL.tmp.$$"; }
+    [ "$has_autob" = "1" ] && : > "$AUTOSTART_LIST.tmp.$$"
 
     printf '%s\n' "$parsed" | {
         while IFS= read -r line; do
@@ -3132,29 +3358,29 @@ cmd_import_config() {
                         bypass_charging|charge_limit_enabled|charge_temp_limit_enabled|auto_bypass_game|bypass_notify|charge_full_notify|charge_limit_notify|bypass_auto_off_unplug|temp_warn_enabled|game_booster_enabled|game_auto_dnd|game_lock_brightness|mobile_data_always_on|disable_blurs|auto_restrict_bg|app_freezer|battery_saver_enabled|battery_saver_auto_enabled|battery_saver_agg_doze|hibernator_enabled|hibernator_skip_media|auto_sleep_enabled|auto_sleep_radios|recycle_bin_enabled|clean_sched_enabled|firewall_enabled|adblock_enabled)
                             [ "$v" = "0" ] || [ "$v" = "1" ] && ok=1 ;;
                         clean_sched_days)
-                            [ "$v" -ge 1 ] 2>/dev/null && [ "$v" -le 30 ] 2>/dev/null && ok=1 ;;
+                            is_uint_range "$v" 1 30 && ok=1 ;;
                         ui_lang)
                             case "$v" in en|id) ok=1 ;; esac ;;
                         auto_sleep_start|auto_sleep_end)
                             printf '%s' "$v" | grep -qE '^([01][0-9]|2[0-3]):[0-5][0-9]$' && ok=1 ;;
                         charge_limit_stop)
-                            [ "$v" -ge 50 ] 2>/dev/null && [ "$v" -le 99 ] 2>/dev/null && ok=1 ;;
+                            is_uint_range "$v" 50 99 && ok=1 ;;
                         charge_limit_resume)
-                            [ "$v" -ge 20 ] 2>/dev/null && [ "$v" -le 98 ] 2>/dev/null && ok=1 ;;
+                            is_uint_range "$v" 20 98 && ok=1 ;;
                         charge_temp_limit_c)
-                            [ "$v" -ge 36 ] 2>/dev/null && [ "$v" -le 48 ] 2>/dev/null && ok=1 ;;
+                            is_uint_range "$v" 36 48 && ok=1 ;;
                         temp_warn_c)
-                            [ "$v" -ge 38 ] 2>/dev/null && [ "$v" -le 50 ] 2>/dev/null && ok=1 ;;
+                            is_uint_range "$v" 38 50 && ok=1 ;;
                         charge_current_limit_ma)
-                            if [ "$v" = "0" ] || ([ "$v" -ge 500 ] 2>/dev/null && [ "$v" -le 12000 ] 2>/dev/null); then ok=1; fi ;;
+                            if [ "$v" = "0" ] || is_uint_range "$v" 500 12000; then ok=1; fi ;;
                         battery_saver_level)
                             case "$v" in daily|extreme) ok=1 ;; esac ;;
                         battery_saver_auto_pct)
-                            [ "$v" -ge 10 ] 2>/dev/null && [ "$v" -le 40 ] 2>/dev/null && ok=1 ;;
+                            is_uint_range "$v" 10 40 && ok=1 ;;
                         hibernator_mode)
                             case "$v" in deep|soft) ok=1 ;; esac ;;
                         hibernator_delay_min)
-                            [ "$v" -ge 1 ] 2>/dev/null && [ "$v" -le 30 ] 2>/dev/null && ok=1 ;;
+                            is_uint_range "$v" 1 30 && ok=1 ;;
                         game_mode_level)
                             [ "$v" = "max" ] && v="competitive"
                             case "$v" in lite|balanced_plus|competitive) ok=1 ;; esac ;;
@@ -3172,9 +3398,9 @@ cmd_import_config() {
                         kcal_preset)
                             case "$v" in stock|vivid|warm|crisp|custom) ok=1 ;; esac ;;
                         kcal_r|kcal_g|kcal_b)
-                            [ "$v" -ge 20 ] 2>/dev/null && [ "$v" -le 256 ] 2>/dev/null && ok=1 ;;
+                            is_uint_range "$v" 20 256 && ok=1 ;;
                         kcal_sat|kcal_cont|kcal_val)
-                            [ "$v" -ge 128 ] 2>/dev/null && [ "$v" -le 383 ] 2>/dev/null && ok=1 ;;
+                            is_uint_range "$v" 128 383 && ok=1 ;;
                         cpu_little_gov|cpu_big_gov|gpu_gov|io_sched|tcp_cc)
                             printf '%s' "$v" | grep -qE '^[a-zA-Z0-9_-]+$' && ok=1 ;;
                         cpu_little_min|cpu_little_max|cpu_big_min|cpu_big_max|gpu_min|gpu_max)
@@ -3202,6 +3428,25 @@ cmd_import_config() {
                         restored_hib=$((restored_hib + 1))
                     fi
                     ;;
+                F:*)
+                    f="${line#F:}"
+                    if [ "$has_fw" = "1" ] && printf '%s' "$f" | grep -qE '^[a-zA-Z0-9._]+	[01]	[01]$'; then
+                        _fp="${f%%	*}"
+                        case "$_fp" in android|com.flow.monitor.ui) ;; *) printf '%s\n' "$f" >> "$FW_RULES.tmp.$$" ;; esac
+                    fi
+                    ;;
+                W:*)
+                    w="$(printf '%s' "${line#W:}" | tr 'A-Z' 'a-z')"
+                    if [ "$has_adbw" = "1" ] && printf '%s' "$w" | grep -qE '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'; then
+                        echo "$w" >> "$ADB_WL.tmp.$$"
+                    fi
+                    ;;
+                A:*)
+                    a="${line#A:}"
+                    if [ "$has_autob" = "1" ] && printf '%s' "$a" | grep -qE '^[a-zA-Z0-9._]+\|[a-zA-Z0-9._/$]+$'; then
+                        echo "$a" >> "$AUTOSTART_LIST.tmp.$$"
+                    fi
+                    ;;
             esac
         done
         cfg_lock
@@ -3212,6 +3457,18 @@ cmd_import_config() {
         if [ "$has_hlist" = "1" ]; then
             mv -f "$HIBLIST.tmp.$$" "$HIBLIST"
             chmod 644 "$HIBLIST" 2>/dev/null
+        fi
+        if [ "$has_fw" = "1" ]; then
+            mv -f "$FW_RULES.tmp.$$" "$FW_RULES"
+            chmod 644 "$FW_RULES" 2>/dev/null
+        fi
+        if [ "$has_adbw" = "1" ]; then
+            mv -f "$ADB_WL.tmp.$$" "$ADB_WL"
+            chmod 644 "$ADB_WL" 2>/dev/null
+        fi
+        if [ "$has_autob" = "1" ]; then
+            mv -f "$AUTOSTART_LIST.tmp.$$" "$AUTOSTART_LIST"
+            chmod 644 "$AUTOSTART_LIST" 2>/dev/null
         fi
         cfg_unlock
         printf '%s %s %s\n' "$restored_keys" "$restored_games" "$restored_hib" > "$RUN_DIR/.import_counts.$$"
@@ -3232,7 +3489,7 @@ cmd_import_config() {
     fi
     kprof="$(get_conf kernel_profile flow_default)"
     if [ "$kprof" = "custom" ]; then
-        for t in cpu_little_gov cpu_little_min cpu_little_max cpu_big_gov cpu_big_min cpu_big_max gpu_gov gpu_min gpu_max io_sched tcp_cc; do
+        for t in cpu_little_gov cpu_little_max cpu_little_min cpu_big_gov cpu_big_max cpu_big_min gpu_gov gpu_max gpu_min io_sched tcp_cc; do
             v="$(get_conf "$t" "")"
             [ -n "$v" ] && write_kernel_target "$t" "$v" >/dev/null 2>&1 || true
         done
@@ -3241,13 +3498,13 @@ cmd_import_config() {
     fi
     cmd_firewall_apply >/dev/null 2>&1 || true
     cmd_adblock_apply >/dev/null 2>&1 || true
-    echo "{\"ok\":true,\"path\":\"$(json_esc "$inp")\",\"restored_keys\":$rk,\"restored_games\":$rg,\"restored_hib\":$rh}"
+    printf '%s\n' "{\"ok\":true,\"path\":\"$(json_esc "$inp")\",\"restored_keys\":$rk,\"restored_games\":$rg,\"restored_hib\":$rh}"
 }
 
 is_debloat_protected() {
     is_hib_protected "$1" && return 0
     case "$1" in
-        com.android.settings|com.android.providers.telephony|com.android.providers.settings|com.android.providers.contacts|com.android.providers.media|com.android.providers.media.*|com.android.providers.downloads|com.android.providers.downloads.*|com.android.externalstorage|com.android.webview|com.google.android.webview|com.android.packageinstaller|com.google.android.packageinstaller|com.android.documentsui|com.google.android.documentsui|com.google.android.gms|com.google.android.gsf|com.android.vending|com.android.permissioncontroller|com.google.android.permissioncontroller|com.android.inputmethod.*|com.google.android.inputmethod.*|com.android.bluetooth|com.android.nfc|com.android.wifi.*|com.android.networkstack*|com.android.shell|com.android.se)
+        com.android.settings|com.android.providers.telephony|com.android.providers.settings|com.android.providers.contacts|com.android.providers.media|com.android.providers.media.*|com.google.android.providers.media.*|com.android.providers.downloads|com.android.providers.downloads.*|com.android.externalstorage|com.android.webview|com.google.android.webview|com.android.packageinstaller|com.google.android.packageinstaller|com.android.documentsui|com.google.android.documentsui|com.google.android.gms|com.google.android.gsf|com.android.vending|com.android.permissioncontroller|com.google.android.permissioncontroller|com.android.inputmethod.*|com.google.android.inputmethod.*|com.android.bluetooth|com.android.nfc|com.android.wifi.*|com.google.android.wifi.*|com.android.networkstack*|com.google.android.networkstack*|com.android.server.telecom|com.android.keychain|com.android.certinstaller|com.android.ext.services|com.google.android.ext.services|com.android.connectivity.resources|com.google.android.connectivity.resources|com.android.shell|com.android.se)
             return 0 ;;
     esac
     return 1
@@ -3310,22 +3567,22 @@ cmd_install_apk() {
         echo '{"ok":true}'
         return 0
     fi
-    echo "{\"ok\":false,\"err\":\"$(json_esc "${out:-install_failed}")\"}"
+    printf '%s\n' "{\"ok\":false,\"err\":\"$(json_esc "${out:-install_failed}")\"}"
     return 1
 }
 
 cmd_export_apk() {
     pkg="$1"
-    printf '%s' "$pkg" | grep -qE '^[a-zA-Z0-9._]+$' || { echo '{"ok":false,"err":"invalid_pkg"}'; return 1; }
+    printf '%s' "$pkg" | grep -qE '^[a-zA-Z0-9._]+$' || { printf '%s\n' '{"ok":false,"err":"invalid_pkg"}'; return 1; }
     apk_p="$(pm path "$pkg" 2>/dev/null | sed -n 's/^package://p' | head -n1 | tr -d '\r')"
-    [ -n "$apk_p" ] && [ -r "$apk_p" ] || { echo '{"ok":false,"err":"apk_not_found"}'; return 1; }
+    [ -n "$apk_p" ] && [ -r "$apk_p" ] || { printf '%s\n' '{"ok":false,"err":"apk_not_found"}'; return 1; }
     out_dir="/storage/emulated/0/Download/Flow-APKs"
-    mkdir -p "$out_dir" 2>/dev/null || { echo '{"ok":false,"err":"mkdir_failed"}'; return 1; }
+    mkdir -p "$out_dir" 2>/dev/null || { printf '%s\n' '{"ok":false,"err":"mkdir_failed"}'; return 1; }
     dst="$out_dir/${pkg}.apk"
     if cp -f "$apk_p" "$dst" 2>/dev/null && [ -s "$dst" ]; then
         chmod 664 "$dst" 2>/dev/null || true
         am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$dst" >/dev/null 2>&1 || true
-        echo "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"path\":\"$(json_esc "$dst")\"}"
+        printf '%s\n' "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"path\":\"$(json_esc "$dst")\"}"
         return 0
     fi
     echo '{"ok":false,"err":"copy_failed"}'
@@ -3347,6 +3604,7 @@ cmd_clear_app_cache() {
     ensure_runtime_files
     target="${1:-__ALL__}"
     freed_kb=0
+    _run_pkgs="$("$SYS_PS" -A -o STAT=,ARGS= 2>/dev/null | awk '{if ($1 ~ /^Z/) next; p=$2; sub(/:.*/, "", p); if (p ~ /^[a-zA-Z0-9._]+\.[a-zA-Z0-9._]+$/ && !(p in s)) {s[p]=1; print p}}')"
     if [ "$target" = "__ALL__" ]; then
         for _root in /data/user/0 /data/user_de/0 /storage/emulated/0/Android/data; do
             [ -d "$_root" ] || continue
@@ -3356,10 +3614,13 @@ cmd_clear_app_cache() {
                 case "$_pkg" in
                     android|com.flow.monitor.ui) continue ;;
                 esac
+                _is_run=0
+                [ -n "$_run_pkgs" ] && printf '%s\n' "$_run_pkgs" | grep -Fxq "$_pkg" && _is_run=1
                 for _sub in cache code_cache; do
                     _cd="$_appd/$_sub"
                     [ -d "$_cd" ] || continue
                     [ "$_root" = "/storage/emulated/0/Android/data" ] && [ "$_sub" = "code_cache" ] && continue
+                    [ "$_sub" = "code_cache" ] && [ "$_is_run" = "1" ] && continue
                     _kb="$(dir_kb "$_cd")"
                     if [ "${_kb:-0}" -gt 0 ] 2>/dev/null; then
                         clear_dir_contents "$_cd"
@@ -3372,8 +3633,11 @@ cmd_clear_app_cache() {
         done
     else
         printf '%s' "$target" | grep -qE '^[a-zA-Z0-9._]+$' || { echo '{"ok":false,"err":"invalid_pkg"}'; return 1; }
+        _is_run=0
+        [ -n "$_run_pkgs" ] && printf '%s\n' "$_run_pkgs" | grep -Fxq "$target" && _is_run=1
         for _cd in "/data/user/0/$target/cache" "/data/user/0/$target/code_cache" "/data/user_de/0/$target/cache" "/storage/emulated/0/Android/data/$target/cache"; do
             [ -d "$_cd" ] || continue
+            case "$_cd" in */code_cache) [ "$_is_run" = "1" ] && continue ;; esac
             _kb="$(dir_kb "$_cd")"
             if [ "${_kb:-0}" -gt 0 ] 2>/dev/null; then
                 clear_dir_contents "$_cd"
@@ -3405,10 +3669,14 @@ cmd_auto_clean_run() {
     done
 
     if [ -d /storage/emulated/0 ]; then
-        _tkb="$(find /storage/emulated/0 -maxdepth 6 \( -path /storage/emulated/0/Android -o -path /storage/emulated/0/.flow_trash \) -prune -o -type f \( -iname '*.tmp' -o -iname '*.temp' -o -iname '*.chk' -o -iname '*.crdownload' -o -iname '*.part' \) -exec du -sk {} + 2>/dev/null | awk '{s+=$1} END{print s+0}')"
-        [ "${_tkb:-0}" -gt 0 ] && freed_kb=$((freed_kb + _tkb))
-        find /storage/emulated/0 -maxdepth 6 \( -path /storage/emulated/0/Android -o -path /storage/emulated/0/.flow_trash \) -prune -o -type f \( -iname '*.tmp' -o -iname '*.temp' -o -iname '*.chk' -o -iname '*.crdownload' -o -iname '*.part' \) -delete 2>/dev/null || true
-        find /storage/emulated/0 -mindepth 1 -maxdepth 4 \( -path /storage/emulated/0/Android -o -path /storage/emulated/0/.flow_trash \) -prune -o -type d -empty -delete 2>/dev/null || true
+        _tkb="$(find /storage/emulated/0 -maxdepth 6 \( -path /storage/emulated/0/Android -o -path /storage/emulated/0/.flow_trash \) -prune -o -type f -mmin +1440 \( -iname '*.tmp' -o -iname '*.temp' -o -iname '*.chk' -o -iname '*.crdownload' -o -iname '*.part' \) -exec du -sk {} + 2>/dev/null | awk '{s+=$1} END{print s+0}')"
+        [ "${_tkb:-0}" -gt 0 ] 2>/dev/null && freed_kb=$((freed_kb + _tkb))
+        find /storage/emulated/0 -maxdepth 6 \( -path /storage/emulated/0/Android -o -path /storage/emulated/0/.flow_trash \) -prune -o -type f -mmin +1440 \( -iname '*.tmp' -o -iname '*.temp' -o -iname '*.chk' -o -iname '*.crdownload' -o -iname '*.part' \) -exec rm -f {} + 2>/dev/null || true
+        find /storage/emulated/0 -maxdepth 4 \( -path /storage/emulated/0/Android -o -path /storage/emulated/0/.flow_trash \) -prune -o -type d -empty -print 2>/dev/null | LC_ALL=C sort -r | while IFS= read -r _ed; do
+            case "${_ed#/storage/emulated/0/}" in
+                */*) rmdir "$_ed" 2>/dev/null || true ;;
+            esac
+        done
     fi
 
     _now="$(date +%s 2>/dev/null || echo 0)"
@@ -3417,69 +3685,106 @@ cmd_auto_clean_run() {
     echo "{\"ok\":true,\"freed_kb\":$freed_kb}"
 }
 
-cmd_firewall_apply() {
+_firewall_apply_locked() {
     ensure_runtime_files
     en="$(get_conf firewall_enabled 0)"
-    for _ipt in /system/bin/iptables /system/bin/ip6tables; do
-        [ -x "$_ipt" ] || continue
-        while "$_ipt" -w 2 -D OUTPUT -j flow_fw 2>/dev/null; do :; done
-        "$_ipt" -w 2 -F flow_fw 2>/dev/null || true
-        "$_ipt" -w 2 -X flow_fw 2>/dev/null || true
-    done
-
     if [ "$en" != "1" ]; then
+        for _ipt in /system/bin/iptables /system/bin/ip6tables; do
+            [ -x "$_ipt" ] || continue
+            while "$_ipt" -w 2 -D OUTPUT -j flow_fw 2>/dev/null; do :; done
+            while "$_ipt" -w 2 -D OUTPUT -j flow_fw_new 2>/dev/null; do :; done
+            "$_ipt" -w 2 -F flow_fw 2>/dev/null || true
+            "$_ipt" -w 2 -X flow_fw 2>/dev/null || true
+            "$_ipt" -w 2 -F flow_fw_new 2>/dev/null || true
+            "$_ipt" -w 2 -X flow_fw_new 2>/dev/null || true
+        done
         echo '{"ok":true,"enabled":false,"active":false}'
         return 0
     fi
 
     [ -f "$FW_RULES" ] || : > "$FW_RULES"
     _pm_uids="$(pm list packages -U 2>/dev/null)"
-    _flow_uid="$(printf '%s\n' "$_pm_uids" | awk '$1=="package:com.flow.monitor.ui"{sub(/^uid:/,"",$2); split($2,a,","); print a[1]; exit}')"
+    _flow_uids="$(printf '%s\n' "$_pm_uids" | awk '$1=="package:com.flow.monitor.ui"{sub(/^uid:/,"",$2); n=split($2,a,","); for(i=1;i<=n;i++) if(a[i]~/^[0-9]+$/) print a[i]; exit}')"
 
     _rule_cmds="$({
-        pm list packages -U 2>/dev/null | awk '{p=$1; sub(/^package:/,"",p); u=$2; sub(/^uid:/,"",u); sub(/,.*/,"",u); if (p!="" && u~/^[0-9]+$/) printf "UID\t%s\t%d\n", p, u+0}'
+        printf '%s\n' "$_pm_uids" | awk '{p=$1; sub(/^package:/,"",p); sub(/\r$/,"",p); u=$2; sub(/^uid:/,"",u); if (p!="" && u!="") printf "UID\t%s\t%s\n", p, u}'
         awk 'NF>=3 && !/^#/ {printf "RULE\t%s\t%d\t%d\n", $1, $2+0, $3+0}' "$FW_RULES" 2>/dev/null
     } | awk -F'\t' '
-        $1=="UID" { uids[$2]=$3+0; next }
+        $1=="UID" { uids[$2]=$3; next }
         $1=="RULE" {
             pkg=$2; w=$3+0; c=$4+0
             if (pkg == "android" || pkg == "com.flow.monitor.ui") next
-            u = uids[pkg]
-            if (u >= 10000) {
-                if (w) printf "W:%d\n", u
-                if (c) printf "C:%d\n", u
+            ustr = uids[pkg]
+            if (ustr != "") {
+                n = split(ustr, ua, ",")
+                for (i = 1; i <= n; i++) {
+                    u = ua[i] + 0
+                    if (u >= 10000) {
+                        if (w) printf "W:%d\n", u
+                        if (c) printf "C:%d\n", u
+                        if (w && c) printf "B:%d\n", u
+                    }
+                }
             }
         }' | sort -u)"
 
     _active=0
     for _ipt in /system/bin/iptables /system/bin/ip6tables; do
         [ -x "$_ipt" ] || continue
-        "$_ipt" -w 2 -N flow_fw 2>/dev/null || continue
-        "$_ipt" -w 2 -A flow_fw -o lo -j RETURN 2>/dev/null
-        "$_ipt" -w 2 -A flow_fw -m owner --uid-owner 0 -j RETURN 2>/dev/null
-        "$_ipt" -w 2 -A flow_fw -m owner --uid-owner 1000 -j RETURN 2>/dev/null
-        [ -n "$_flow_uid" ] && "$_ipt" -w 2 -A flow_fw -m owner --uid-owner "$_flow_uid" -j RETURN 2>/dev/null
+        while "$_ipt" -w 2 -D OUTPUT -j flow_fw_new 2>/dev/null; do :; done
+        "$_ipt" -w 2 -F flow_fw_new 2>/dev/null || true
+        "$_ipt" -w 2 -X flow_fw_new 2>/dev/null || true
+        "$_ipt" -w 2 -N flow_fw_new 2>/dev/null || continue
+        "$_ipt" -w 2 -A flow_fw_new -o lo -j RETURN 2>/dev/null
+        "$_ipt" -w 2 -A flow_fw_new -m owner --uid-owner 0 -j RETURN 2>/dev/null
+        "$_ipt" -w 2 -A flow_fw_new -m owner --uid-owner 1000 -j RETURN 2>/dev/null
+        for _fu in $_flow_uids; do
+            "$_ipt" -w 2 -A flow_fw_new -m owner --uid-owner "$_fu" -j RETURN 2>/dev/null
+        done
         printf '%s\n' "$_rule_cmds" | while IFS= read -r _rc; do
             case "$_rc" in
                 W:*)
                     _u="${_rc#W:}"
-                    "$_ipt" -w 2 -A flow_fw -o wlan+ -m owner --uid-owner "$_u" -j REJECT 2>/dev/null
-                    "$_ipt" -w 2 -A flow_fw -o eth+ -m owner --uid-owner "$_u" -j REJECT 2>/dev/null
+                    for _wi in wlan+ swlan+ eth+; do
+                        "$_ipt" -w 2 -A flow_fw_new -o "$_wi" -m owner --uid-owner "$_u" -j REJECT 2>/dev/null
+                    done
                     ;;
                 C:*)
                     _u="${_rc#C:}"
-                    for _ci in rmnet+ r_rmnet+ ccmni+ wwan+; do
-                        "$_ipt" -w 2 -A flow_fw -o "$_ci" -m owner --uid-owner "$_u" -j REJECT 2>/dev/null
+                    for _ci in rmnet+ r_rmnet+ ccmni+ wwan+ pdp+ seth_lte+ v4-+; do
+                        "$_ipt" -w 2 -A flow_fw_new -o "$_ci" -m owner --uid-owner "$_u" -j REJECT 2>/dev/null
+                    done
+                    ;;
+                B:*)
+                    _u="${_rc#B:}"
+                    for _vi in tun+ wg+; do
+                        "$_ipt" -w 2 -A flow_fw_new -o "$_vi" -m owner --uid-owner "$_u" -j REJECT 2>/dev/null
                     done
                     ;;
             esac
         done
-        if "$_ipt" -w 2 -I OUTPUT 1 -j flow_fw 2>/dev/null; then
-            _active=1
+        if "$_ipt" -w 2 -I OUTPUT 1 -j flow_fw_new 2>/dev/null; then
+            while "$_ipt" -w 2 -D OUTPUT -j flow_fw 2>/dev/null; do :; done
+            "$_ipt" -w 2 -F flow_fw 2>/dev/null || true
+            "$_ipt" -w 2 -X flow_fw 2>/dev/null || true
+            "$_ipt" -w 2 -E flow_fw_new flow_fw 2>/dev/null || true
+            "$_ipt" -w 2 -C OUTPUT -j flow_fw 2>/dev/null && _active=1
+            "$_ipt" -w 2 -C OUTPUT -j flow_fw_new 2>/dev/null && _active=1
+        else
+            "$_ipt" -w 2 -F flow_fw_new 2>/dev/null || true
+            "$_ipt" -w 2 -X flow_fw_new 2>/dev/null || true
         fi
     done
     [ "$_active" = "1" ] && _act_js="true" || _act_js="false"
     echo "{\"ok\":true,\"enabled\":true,\"active\":$_act_js}"
+}
+
+cmd_firewall_apply() {
+    cfg_lock
+    _firewall_apply_locked
+    _fw_rc=$?
+    cfg_unlock
+    return "$_fw_rc"
 }
 
 cmd_firewall_toggle() {
@@ -3492,6 +3797,7 @@ cmd_firewall_toggle() {
     case "$iface" in wifi|cell) ;; *) echo '{"ok":false,"err":"invalid_iface"}'; return 1 ;; esac
     case "$blk" in 0|1) ;; *) echo '{"ok":false,"err":"invalid_val"}'; return 1 ;; esac
 
+    cfg_lock
     [ -f "$FW_RULES" ] || : > "$FW_RULES"
     awk -v target="$pkg" -v iface="$iface" -v blk="$blk" '
         BEGIN { found=0 }
@@ -3515,10 +3821,11 @@ cmd_firewall_toggle() {
     chmod 644 "$FW_RULES" 2>/dev/null || true
 
     if [ "$(get_conf firewall_enabled 0)" = "1" ]; then
-        cmd_firewall_apply >/dev/null 2>&1 || true
+        _firewall_apply_locked >/dev/null 2>&1 || true
     fi
+    cfg_unlock
     [ "$blk" = "1" ] && _bjs="true" || _bjs="false"
-    echo "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"iface\":\"$iface\",\"blocked\":$_bjs}"
+    printf '%s\n' "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"iface\":\"$iface\",\"blocked\":$_bjs}"
 }
 
 cmd_firewall_state() {
@@ -3527,7 +3834,7 @@ cmd_firewall_state() {
     en="$(get_conf firewall_enabled 0)"
     [ "$en" = "1" ] && _en_js="true" || _en_js="false"
     _act_js="false"
-    if [ -x /system/bin/iptables ] && /system/bin/iptables -w 2 -S flow_fw >/dev/null 2>&1; then
+    if [ -x /system/bin/iptables ] && { /system/bin/iptables -w 2 -C OUTPUT -j flow_fw >/dev/null 2>&1 || /system/bin/iptables -w 2 -C OUTPUT -j flow_fw_new >/dev/null 2>&1; }; then
         _act_js="true"
     fi
     _rcnt="$(awk 'NF>=3 && !/^#/ && ($2+0 || $3+0) {c++} END{print c+0}' "$FW_RULES" 2>/dev/null)"
@@ -3587,32 +3894,39 @@ adblock_build_hosts() {
             close(wl_file)
             print "127.0.0.1 localhost"
             print "::1 localhost"
+            print "::1 ip6-localhost"
         }
         {
             sub(/#.*/, "", $0)
             gsub(/\r/, "", $0)
             if (NF >= 2 && ($1 == "0.0.0.0" || $1 == "127.0.0.1")) {
                 d = tolower($2)
-                if (d == "" || d == "localhost" || d == "localhost.localdomain" || d == "local" || d == "broadcasthost" || d == "0.0.0.0") next
+                if (d == "" || d == "localhost" || d == "localhost.localdomain" || d == "ip6-localhost" || d == "local" || d == "broadcasthost" || d == "0.0.0.0") next
                 if (d in wl) next
                 if (!(d in seen)) {
                     seen[d] = 1
                     print "0.0.0.0 " d
                 }
             }
-        }' "$ADB_BASE" > "$ADB_HOSTS.tmp.$$" || return 1
+        }' "$ADB_BASE" > "$ADB_HOSTS.tmp.$$" || { rm -f "$ADB_HOSTS.tmp.$$"; return 1; }
     mv -f "$ADB_HOSTS.tmp.$$" "$ADB_HOSTS"
     chmod 644 "$ADB_HOSTS" 2>/dev/null || true
-    chcon u:object_r:system_file:s0 "$ADB_HOSTS" 2>/dev/null || true
+    chcon u:object_r:system_file:s0 "$ADB_HOSTS" 2>/dev/null || restorecon "$ADB_HOSTS" 2>/dev/null || true
 }
 
-cmd_adblock_apply() {
+_adblock_umount_hosts() {
+    _um_i=0
+    while grep -q ' /system/etc/hosts ' /proc/mounts 2>/dev/null && [ "$_um_i" -lt 6 ]; do
+        nsenter -t 1 -m umount -l /system/etc/hosts 2>/dev/null || umount -l /system/etc/hosts 2>/dev/null || break
+        _um_i=$((_um_i + 1))
+    done
+}
+
+_adblock_apply_locked() {
     adblock_ensure_files
     en="$(get_conf adblock_enabled 0)"
-    if grep -q ' /system/etc/hosts ' /proc/mounts 2>/dev/null; then
-        umount -l /system/etc/hosts 2>/dev/null || true
-    fi
     if [ "$en" != "1" ]; then
+        _adblock_umount_hosts
         echo '{"ok":true,"enabled":false,"mounted":false}'
         return 0
     fi
@@ -3620,7 +3934,8 @@ cmd_adblock_apply() {
         echo '{"ok":false,"err":"build_hosts_failed"}'
         return 1
     fi
-    if mount --bind "$ADB_HOSTS" /system/etc/hosts 2>/dev/null; then
+    _adblock_umount_hosts
+    if nsenter -t 1 -m mount --bind "$ADB_HOSTS" /system/etc/hosts 2>/dev/null || mount --bind "$ADB_HOSTS" /system/etc/hosts 2>/dev/null; then
         echo '{"ok":true,"enabled":true,"mounted":true}'
         return 0
     fi
@@ -3628,50 +3943,83 @@ cmd_adblock_apply() {
     return 1
 }
 
+cmd_adblock_apply() {
+    cfg_lock
+    _adblock_apply_locked
+    _ab_rc=$?
+    cfg_unlock
+    return "$_ab_rc"
+}
+
 cmd_adblock_update() {
     adblock_ensure_files
+    _url="https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+    _tmpf="$ADB_BASE.tmp.$$"
     _curl="/system/bin/curl"
     [ -x "$_curl" ] || _curl="$(command -v curl 2>/dev/null)"
-    [ -x "$_curl" ] || { echo '{"ok":false,"err":"curl_missing"}'; return 1; }
-    _url="https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
-    if ! "$_curl" -fsSL --connect-timeout 15 --max-time 45 "$_url" -o "$ADB_BASE.tmp" 2>/dev/null; then
-        rm -f "$ADB_BASE.tmp"
-        echo '{"ok":false,"err":"download_failed"}'
+    if [ -x "$_curl" ]; then
+        if ! "$_curl" -fsSL --connect-timeout 15 --max-time 45 "$_url" -o "$_tmpf" 2>/dev/null; then
+            rm -f "$_tmpf"
+            printf '%s\n' '{"ok":false,"err":"download_failed"}'
+            return 1
+        fi
+    else
+        _bb=""
+        for _cand in "$(command -v busybox 2>/dev/null)" /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
+            if [ -n "$_cand" ] && [ -x "$_cand" ]; then
+                _bb="$_cand"
+                break
+            fi
+        done
+        if [ -z "$_bb" ]; then
+            printf '%s\n' '{"ok":false,"err":"curl_missing"}'
+            return 1
+        fi
+        if ! "$_bb" wget -q -T 45 -O "$_tmpf" "$_url" 2>/dev/null; then
+            rm -f "$_tmpf"
+            printf '%s\n' '{"ok":false,"err":"download_failed"}'
+            return 1
+        fi
+    fi
+    _dcnt="$(grep -cE '^(0\.0\.0\.0|127\.0\.0\.1)[[:space:]]+[a-zA-Z0-9.-]+' "$_tmpf" 2>/dev/null)"
+    case "$_dcnt" in ''|*[!0-9]*) _dcnt=0 ;; esac
+    if [ "$_dcnt" -lt 1000 ]; then
+        rm -f "$_tmpf"
+        printf '%s\n' '{"ok":false,"err":"invalid_hosts_feed"}'
         return 1
     fi
-    _dcnt="$(grep -cE '^(0\.0\.0\.0|127\.0\.0\.1)[[:space:]]+[a-zA-Z0-9.-]+' "$ADB_BASE.tmp" 2>/dev/null || echo 0)"
-    if [ "${_dcnt:-0}" -lt 1000 ] 2>/dev/null; then
-        rm -f "$ADB_BASE.tmp"
-        echo '{"ok":false,"err":"invalid_hosts_feed"}'
-        return 1
-    fi
-    mv -f "$ADB_BASE.tmp" "$ADB_BASE"
+    cfg_lock
+    mv -f "$_tmpf" "$ADB_BASE"
     chmod 644 "$ADB_BASE" 2>/dev/null || true
     _now="$(date +%s 2>/dev/null || echo 0)"
     printf '%s\n' "$_now" > "$ADB_META" 2>/dev/null
     chmod 644 "$ADB_META" 2>/dev/null || true
     if [ "$(get_conf adblock_enabled 0)" = "1" ]; then
-        cmd_adblock_apply >/dev/null 2>&1 || true
+        _adblock_apply_locked >/dev/null 2>&1 || true
     fi
-    echo "{\"ok\":true,\"domains\":$_dcnt,\"updated_ts\":$_now}"
+    cfg_unlock
+    printf '%s\n' "{\"ok\":true,\"domains\":$_dcnt,\"updated_ts\":$_now}"
 }
 
 cmd_adblock_whitelist() {
     adblock_ensure_files
     act="$1"; dom="$(printf '%s' "$2" | tr 'A-Z' 'a-z')"
-    printf '%s' "$dom" | grep -qE '^[a-z0-9][a-z0-9.-]{1,180}[a-z0-9]$' || { echo '{"ok":false,"err":"invalid_domain"}'; return 1; }
+    printf '%s' "$dom" | grep -qE '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$' || { echo '{"ok":false,"err":"invalid_domain"}'; return 1; }
+    cfg_lock
     if [ "$act" = "add" ]; then
         awk -v d="$dom" 'BEGIN{seen=0} {gsub(/\r/,""); if($0==d) seen=1; if($0!="") print $0} END{if(!seen) print d}' "$ADB_WL" > "$ADB_WL.tmp.$$" && mv -f "$ADB_WL.tmp.$$" "$ADB_WL"
     elif [ "$act" = "del" ]; then
         awk -v d="$dom" '{gsub(/\r/,""); if($0!=d && $0!="") print $0}' "$ADB_WL" > "$ADB_WL.tmp.$$" && mv -f "$ADB_WL.tmp.$$" "$ADB_WL"
     else
+        cfg_unlock
         echo '{"ok":false,"err":"invalid_action"}'; return 1
     fi
     chmod 644 "$ADB_WL" 2>/dev/null || true
     if [ "$(get_conf adblock_enabled 0)" = "1" ]; then
-        cmd_adblock_apply >/dev/null 2>&1 || true
+        _adblock_apply_locked >/dev/null 2>&1 || true
     fi
-    echo "{\"ok\":true,\"action\":\"$act\",\"domain\":\"$(json_esc "$dom")\"}"
+    cfg_unlock
+    printf '%s\n' "{\"ok\":true,\"action\":\"$act\",\"domain\":\"$(json_esc "$dom")\"}"
 }
 
 cmd_adblock_state() {
@@ -3682,7 +4030,7 @@ cmd_adblock_state() {
     grep -q ' /system/etc/hosts ' /proc/mounts 2>/dev/null && _mnt_js="true"
     _src="$ADB_BASE"
     [ -s "$ADB_HOSTS" ] && _src="$ADB_HOSTS"
-    _dcnt="$(awk '$1=="0.0.0.0" && $2!="0.0.0.0" && $2!="localhost" {c++} END{print c+0}' "$_src" 2>/dev/null)"
+    _dcnt="$(awk '($1=="0.0.0.0" || $1=="127.0.0.1") && $2!="0.0.0.0" && $2!="localhost" && $2!="ip6-localhost" && $2!="broadcasthost" {c++} END{print c+0}' "$_src" 2>/dev/null)"
     _uts=0
     [ -r "$ADB_META" ] && _uts="$(cat "$ADB_META" 2>/dev/null | tr -dc '0-9')"
     [ -n "$_uts" ] || _uts=0
@@ -3699,7 +4047,7 @@ cmd_adblock_state() {
         }
         END { printf "]" }' "$ADB_WL" 2>/dev/null)"
     [ -n "$_wl_json" ] || _wl_json="[]"
-    echo "{\"ok\":true,\"enabled\":$_en_js,\"mounted\":$_mnt_js,\"domains\":${_dcnt:-0},\"updated_ts\":$_uts,\"whitelist\":$_wl_json}"
+    printf '%s\n' "{\"ok\":true,\"enabled\":$_en_js,\"mounted\":$_mnt_js,\"domains\":${_dcnt:-0},\"updated_ts\":$_uts,\"whitelist\":$_wl_json}"
 }
 
 cmd_appctrl_state() {
@@ -3722,8 +4070,8 @@ cmd_appctrl_state() {
             if (home != "" && p == home) return 1
             if (ime != "" && p == ime) return 1
             if (rmp != "" && p == rmp) return 1
-            if (p ~ /^(android|com\.android\.systemui|com\.flow\.monitor\.ui|com\.android\.phone|com\.android\.deskclock|com\.google\.android\.deskclock|com\.android\.launcher3|com\.termux|me\.weishu\.kernelsu|com\.rifsxd\.ksunext|me\.bmax\.apatch|com\.topjohnwu\.magisk|io\.github\.huskydg\.magisk|com\.dergoogler\.mmrl|io\.github\.a13e300\.ksuwebui|com\.android\.settings|com\.android\.providers\.telephony|com\.android\.providers\.settings|com\.android\.providers\.contacts|com\.android\.providers\.media|com\.android\.providers\.downloads|com\.android\.externalstorage|com\.android\.webview|com\.google\.android\.webview|com\.android\.packageinstaller|com\.google\.android\.packageinstaller|com\.android\.documentsui|com\.google\.android\.documentsui|com\.google\.android\.gms|com\.google\.android\.gsf|com\.android\.vending|com\.android\.permissioncontroller|com\.google\.android\.permissioncontroller|com\.android\.bluetooth|com\.android\.nfc|com\.android\.shell|com\.android\.se)$/) return 1
-            if (p ~ /^(com\.sukisu\.|com\.android\.providers\.(media|downloads)\.|com\.android\.inputmethod\.|com\.google\.android\.inputmethod\.|com\.android\.wifi\.|com\.android\.networkstack|.*bakasu.*)/) return 1
+            if (p ~ /^(android|com\.android\.systemui|com\.flow\.monitor\.ui|com\.android\.phone|com\.android\.deskclock|com\.google\.android\.deskclock|com\.android\.launcher3|com\.termux|me\.weishu\.kernelsu|com\.rifsxd\.ksunext|me\.bmax\.apatch|com\.topjohnwu\.magisk|io\.github\.huskydg\.magisk|com\.dergoogler\.mmrl|io\.github\.a13e300\.ksuwebui|com\.android\.settings|com\.android\.providers\.telephony|com\.android\.providers\.settings|com\.android\.providers\.contacts|com\.android\.providers\.media|com\.android\.providers\.downloads|com\.android\.externalstorage|com\.android\.webview|com\.google\.android\.webview|com\.android\.packageinstaller|com\.google\.android\.packageinstaller|com\.android\.documentsui|com\.google\.android\.documentsui|com\.google\.android\.gms|com\.google\.android\.gsf|com\.android\.vending|com\.android\.permissioncontroller|com\.google\.android\.permissioncontroller|com\.android\.bluetooth|com\.android\.nfc|com\.android\.server\.telecom|com\.android\.keychain|com\.android\.certinstaller|com\.android\.ext\.services|com\.google\.android\.ext\.services|com\.android\.connectivity\.resources|com\.google\.android\.connectivity\.resources|com\.android\.shell|com\.android\.se)$/) return 1
+            if (p ~ /^(com\.sukisu\.|com\.android\.providers\.(media|downloads)\.|com\.google\.android\.providers\.media\.|com\.android\.inputmethod\.|com\.google\.android\.inputmethod\.|com\.android\.wifi\.|com\.google\.android\.wifi\.|com\.android\.networkstack|com\.google\.android\.networkstack|.*bakasu.*)/) return 1
             return 0
         }
         $1=="P3" { is3[$2]=1; allp[$2]=1; next }
@@ -3754,40 +4102,47 @@ cmd_appctrl_detail() {
     ensure_runtime_files
     pkg="$1"
     printf '%s' "$pkg" | grep -qE '^[a-zA-Z0-9._]+$' || { echo '{"ok":false,"err":"invalid_pkg"}'; return 1; }
+    _pkg_re="$(printf '%s' "$pkg" | sed 's/\./\\./g')"
     [ -f "$AUTOSTART_LIST" ] || : > "$AUTOSTART_LIST"
     _dis=0
     pm list packages -d 2>/dev/null | sed 's/^package://; s/\r$//' | grep -Fxq "$pkg" && _dis=1
     _prot=0
     is_debloat_protected "$pkg" && _prot=1
     _blk=0
-    grep -q "^${pkg}|" "$AUTOSTART_LIST" 2>/dev/null && _blk=1
+    grep -q "^${_pkg_re}|" "$AUTOSTART_LIST" 2>/dev/null && _blk=1
     _hb="$_blk"
-    if [ "$_hb" = "0" ] && cmd package query-receivers --brief -a android.intent.action.BOOT_COMPLETED 2>/dev/null | grep -qE "^[[:space:]]*${pkg}/"; then
+    if [ "$_hb" = "0" ] && cmd package query-receivers --brief -a android.intent.action.BOOT_COMPLETED 2>/dev/null | grep -qE "^[[:space:]]*${_pkg_re}/"; then
         _hb=1
     fi
 
     cmd appops get "$pkg" 2>/dev/null | awk -v pkg="$pkg" -v dis="$_dis" -v prot="$_prot" -v hb="$_hb" -v blk="$_blk" '
         function jesc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\r/, "", s); return s }
-        BEGIN { run_bg=1; clip=1; cloc=0; floc=0; saw_cloc=0; saw_floc=0; wake=1 }
+        BEGIN { run_bg=1; clip=1; cloc=-1; floc=-1; ucloc=-1; ufloc=-1; wake=1 }
         {
             s = $0
             gsub(/^[ \t]+|[ \t\r]+$/, "", s)
-            sub(/^Uid mode:[ \t]*/, "", s)
+            is_uid = (s ~ /^Uid mode:[ \t]*/) ? 1 : 0
+            if (is_uid) sub(/^Uid mode:[ \t]*/, "", s)
             c = index(s, ":")
             if (c > 0) {
                 k = substr(s, 1, c-1)
                 v = substr(s, c+1)
                 gsub(/^[ \t]+/, "", v)
-                ig = (v ~ /^(ignore|deny)/) ? 1 : 0
+                sub(/[; ].*/, "", v)
+                ig = (v == "ignore" || v == "deny") ? 1 : 0
                 if (k == "RUN_ANY_IN_BACKGROUND" || k == "RUN_IN_BACKGROUND") { if (ig) run_bg=0 }
                 else if (k == "READ_CLIPBOARD") { if (ig) clip=0 }
-                else if (k == "COARSE_LOCATION") { saw_cloc=1; cloc=(ig ? 0 : 1) }
-                else if (k == "FINE_LOCATION") { saw_floc=1; floc=(ig ? 0 : 1) }
-                else if (k == "WAKE_LOCK") { if (ig) wake=0 }
+                else if (k == "COARSE_LOCATION") {
+                    if (is_uid) ucloc = (ig ? 0 : 1); else cloc = (ig ? 0 : 1)
+                } else if (k == "FINE_LOCATION") {
+                    if (is_uid) ufloc = (ig ? 0 : 1); else floc = (ig ? 0 : 1)
+                } else if (k == "WAKE_LOCK") { if (ig) wake=0 }
             }
         }
         END {
-            loc = (!saw_cloc && !saw_floc) ? 1 : ((cloc || floc) ? 1 : 0)
+            ec = (cloc >= 0) ? cloc : ucloc
+            ef = (floc >= 0) ? floc : ufloc
+            loc = (ec < 0 && ef < 0) ? 1 : ((ec == 1 || ef == 1) ? 1 : 0)
             printf "{\"ok\":true,\"pkg\":\"%s\",\"protected\":%s,\"disabled\":%s,\"has_boot\":%s,\"autostart_blocked\":%s,\"run_bg\":%s,\"clipboard\":%s,\"location\":%s,\"wakelock\":%s}\n",
                 jesc(pkg), prot?"true":"false", dis?"true":"false", hb?"true":"false", blk?"true":"false",
                 run_bg?"true":"false", clip?"true":"false", loc?"true":"false", wake?"true":"false"
@@ -3799,14 +4154,17 @@ cmd_appctrl_autostart() {
     pkg="$1"; blk="$2"
     printf '%s' "$pkg" | grep -qE '^[a-zA-Z0-9._]+$' || { echo '{"ok":false,"err":"invalid_pkg"}'; return 1; }
     case "$blk" in 0|1) ;; *) echo '{"ok":false,"err":"invalid_val"}'; return 1 ;; esac
+    _pkg_re="$(printf '%s' "$pkg" | sed 's/\./\\./g')"
+    cfg_lock
     [ -f "$AUTOSTART_LIST" ] || : > "$AUTOSTART_LIST"
 
     if [ "$blk" = "1" ]; then
         if is_debloat_protected "$pkg"; then
+            cfg_unlock
             echo '{"ok":false,"err":"protected_pkg"}'
             return 1
         fi
-        _comps="$(cmd package query-receivers --brief -a android.intent.action.BOOT_COMPLETED 2>/dev/null | sed -nE "s/^[[:space:]]*(${pkg}\/[^[:space:]]+).*/\1/p")"
+        _comps="$(cmd package query-receivers --brief -a android.intent.action.BOOT_COMPLETED 2>/dev/null | sed -nE "s/^[[:space:]]*(${_pkg_re}\/[^[:space:]]+).*/\1/p")"
         _cnt=0
         for _c in $_comps; do
             if pm disable "$_c" </dev/null >/dev/null 2>&1; then
@@ -3815,7 +4173,8 @@ cmd_appctrl_autostart() {
             fi
         done
         chmod 644 "$AUTOSTART_LIST" 2>/dev/null || true
-        echo "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"blocked\":true,\"count\":$_cnt}"
+        cfg_unlock
+        printf '%s\n' "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"blocked\":true,\"count\":$_cnt}"
     else
         _cnt=0
         _comps="$(awk -F'|' -v p="$pkg" '$1==p && $2!=""{print $2}' "$AUTOSTART_LIST" 2>/dev/null)"
@@ -3824,15 +4183,19 @@ cmd_appctrl_autostart() {
         done
         awk -F'|' -v p="$pkg" '$1!=p' "$AUTOSTART_LIST" > "$AUTOSTART_LIST.tmp.$$" && mv -f "$AUTOSTART_LIST.tmp.$$" "$AUTOSTART_LIST"
         chmod 644 "$AUTOSTART_LIST" 2>/dev/null || true
-        echo "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"blocked\":false,\"count\":$_cnt}"
+        cfg_unlock
+        printf '%s\n' "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"blocked\":false,\"count\":$_cnt}"
     fi
 }
 
 cmd_appctrl_op() {
     pkg="$1"; op="$2"; mode="$3"
-    printf '%s' "$pkg" | grep -qE '^[a-zA-Z0-9._]+$' || { echo '{"ok":false,"err":"invalid_pkg"}'; return 1; }
-    case "$mode" in allow|ignore) ;; *) echo '{"ok":false,"err":"invalid_mode"}'; return 1 ;; esac
-    case "$pkg" in android|com.flow.monitor.ui) echo '{"ok":false,"err":"protected_pkg"}'; return 1 ;; esac
+    printf '%s' "$pkg" | grep -qE '^[a-zA-Z0-9._]+$' || { printf '%s\n' '{"ok":false,"err":"invalid_pkg"}'; return 1; }
+    case "$mode" in allow|ignore) ;; *) printf '%s\n' '{"ok":false,"err":"invalid_mode"}'; return 1 ;; esac
+    if is_debloat_protected "$pkg"; then
+        printf '%s\n' '{"ok":false,"err":"protected_pkg"}'
+        return 1
+    fi
     case "$op" in
         run_bg)
             cmd appops set "$pkg" RUN_ANY_IN_BACKGROUND "$mode" >/dev/null 2>&1 || { echo '{"ok":false,"err":"appops_failed"}'; return 1; }
@@ -3842,8 +4205,10 @@ cmd_appctrl_op() {
             cmd appops set "$pkg" READ_CLIPBOARD "$mode" >/dev/null 2>&1 || { echo '{"ok":false,"err":"appops_failed"}'; return 1; }
             ;;
         location)
-            cmd appops set "$pkg" COARSE_LOCATION "$mode" >/dev/null 2>&1 || { echo '{"ok":false,"err":"appops_failed"}'; return 1; }
-            cmd appops set "$pkg" FINE_LOCATION "$mode" >/dev/null 2>&1 || true
+            _loc_mode="$mode"
+            [ "$mode" = "allow" ] && _loc_mode="default"
+            cmd appops set "$pkg" COARSE_LOCATION "$_loc_mode" >/dev/null 2>&1 || { echo '{"ok":false,"err":"appops_failed"}'; return 1; }
+            cmd appops set "$pkg" FINE_LOCATION "$_loc_mode" >/dev/null 2>&1 || true
             ;;
         wakelock)
             cmd appops set "$pkg" WAKE_LOCK "$mode" >/dev/null 2>&1 || { echo '{"ok":false,"err":"appops_failed"}'; return 1; }
@@ -3851,31 +4216,31 @@ cmd_appctrl_op() {
         *)
             echo '{"ok":false,"err":"invalid_op"}'; return 1 ;;
     esac
-    echo "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"op\":\"$op\",\"mode\":\"$mode\"}"
+    printf '%s\n' "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"op\":\"$op\",\"mode\":\"$mode\"}"
 }
 
 cmd_appctrl_debloat() {
     pkg="$1"; act="$2"
-    printf '%s' "$pkg" | grep -qE '^[a-zA-Z0-9._]+$' || { echo '{"ok":false,"err":"invalid_pkg"}'; return 1; }
+    printf '%s' "$pkg" | grep -qE '^[a-zA-Z0-9._]+$' || { printf '%s\n' '{"ok":false,"err":"invalid_pkg"}'; return 1; }
     if [ "$act" = "disable" ]; then
         if is_debloat_protected "$pkg"; then
-            echo '{"ok":false,"err":"protected_pkg"}'
+            printf '%s\n' '{"ok":false,"err":"protected_pkg"}'
             return 1
         fi
         if pm disable-user --user 0 "$pkg" </dev/null >/dev/null 2>&1; then
             am force-stop "$pkg" </dev/null >/dev/null 2>&1 || true
-            echo "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"action\":\"disable\"}"
+            printf '%s\n' "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"action\":\"disable\"}"
         else
-            echo '{"ok":false,"err":"disable_failed"}'; return 1
+            printf '%s\n' '{"ok":false,"err":"disable_failed"}'; return 1
         fi
     elif [ "$act" = "enable" ]; then
         if pm enable --user 0 "$pkg" </dev/null >/dev/null 2>&1 || pm enable "$pkg" </dev/null >/dev/null 2>&1; then
-            echo "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"action\":\"enable\"}"
+            printf '%s\n' "{\"ok\":true,\"pkg\":\"$(json_esc "$pkg")\",\"action\":\"enable\"}"
         else
-            echo '{"ok":false,"err":"enable_failed"}'; return 1
+            printf '%s\n' '{"ok":false,"err":"enable_failed"}'; return 1
         fi
     else
-        echo '{"ok":false,"err":"invalid_action"}'; return 1
+        printf '%s\n' '{"ok":false,"err":"invalid_action"}'; return 1
     fi
 }
 

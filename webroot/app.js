@@ -12,13 +12,15 @@
   const HAS_NATIVE = !!(window.FlowNative && typeof window.FlowNative.callApi === "function");
   const HAS_KSU = !!(window.ksu && typeof window.ksu.exec === "function");
   const MOD_CTL = "/data/adb/modules/flow_engine/bin/flow_ctl.sh";
+  const UPD_CTL = "/data/adb/modules_update/flow_engine/bin/flow_ctl.sh";
+  const KSU_RUN_CTL = `_ctl="${MOD_CTL}"; [ -f "${UPD_CTL}" ] && _ctl="${UPD_CTL}"; sh "$_ctl"`;
   const RT_DIR = "/dev/.flow_engine_rt";
   const LEGACY_DATA = "/data/adb/flow_engine/data";
   const CACHE_KEY_INIT = "fe_init_cache_v2";
   const CACHE_KEY_THEME = "fe_theme_v2";
   const THEME_COLORS = {
-    dark: { grid: "rgba(255,255,255,0.07)", ok: "#4ADE80", accent: "#FBBF24", warn: "#F87171" },
-    light: { grid: "rgba(21,26,35,0.08)", ok: "#15803D", accent: "#B45309", warn: "#B91C1C" },
+    dark: { grid: "rgba(255,255,255,0.07)", ok: "#4ADE80", accent: "#FBBF24", warn: "#F87171", txt: "#8E98AA" },
+    light: { grid: "rgba(21,26,35,0.08)", ok: "#15803D", accent: "#B45309", warn: "#B91C1C", txt: "#5F6A7E" },
   };
   const APP_COLLATOR = (typeof Intl !== "undefined" && Intl.Collator)
     ? new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
@@ -87,7 +89,9 @@
   let guardAcFilter = "user";
   let currentSaApp = null;
   let currentMgDetail = null;
-  let curTheme = "dark";
+  let mgReqSeq = 0;
+  let prevHealthSamples = -1;
+  let curTheme = "auto";
   let liveInFlight = false;
   let refreshInFlight = false;
   let uiLangBootSynced = false;
@@ -117,7 +121,10 @@
     "com.android.systemui": "System UI",
     "org.futo.inputmethod.latin.playstore": "FUTO Keyboard",
   };
-  const SYSTEM_UID_KEYS = new Set(["screen", "wifi", "mobile", "bluetooth", "idle", "kernel_sys", "system_server", "unaccounted"]);
+  const SYSTEM_UID_KEYS = new Set([
+    "android.system", "com.android.phone", "android.wifi", "audioserver", "root", "adb.shell",
+    "screen", "wifi", "mobile", "bluetooth", "idle", "kernel_sys", "system_server", "unaccounted",
+  ]);
 
   function $(id) { return document.getElementById(id); }
   function setText(id, val) {
@@ -304,7 +311,8 @@
       let timeoutMs = 25000;
       if (cleanPath.startsWith("/api/clean/") || cleanPath.startsWith("/api/storage/apps") || cleanPath.startsWith("/api/appctrl/")) timeoutMs = 90000;
       else if (cleanPath === "/api/files/op") timeoutMs = 65000;
-      else if (cleanPath === "/api/ctl" || cleanPath === "/api/storage/breakdown" || cleanPath === "/api/app/meta" || cleanPath.startsWith("/api/firewall/") || cleanPath.startsWith("/api/adblock/")) timeoutMs = 35000;
+      else if (cleanPath === "/api/ctl") timeoutMs = (bodyObj && (bodyObj.cmd === "maintenance" || bodyObj.cmd === "adblock_update")) ? 120000 : 95000;
+      else if (cleanPath === "/api/storage/breakdown" || cleanPath === "/api/app/meta" || cleanPath.startsWith("/api/firewall/") || cleanPath.startsWith("/api/adblock/")) timeoutMs = 35000;
       const id = "cb_" + (cbSeq++);
       const timer = setTimeout(() => {
         if (pendingCbs.has(id)) {
@@ -368,7 +376,7 @@
         try { return JSON.parse(r.stdout || "{}"); } catch (e) { return {}; }
       }
       if (cleanPath === "/api/state") {
-        const r = await ksuQueuedExec(`mkdir -p ${RT_DIR} && touch ${RT_DIR}/webui_open && (cat ${RT_DIR}/state.json 2>/dev/null || sh ${MOD_CTL} status)`, 10000);
+        const r = await ksuQueuedExec(`mkdir -p ${RT_DIR} && touch ${RT_DIR}/webui_open && (cat ${RT_DIR}/state.json 2>/dev/null || ${KSU_RUN_CTL} status)`, 10000);
         try { return JSON.parse(r.stdout || "{}"); } catch (e) { return { ok: false }; }
       }
       if (cleanPath === "/api/telemetry") {
@@ -386,21 +394,21 @@
         "/api/appctrl/state": "appctrl_state",
       };
       if (map[cleanPath]) {
-        const r = await ksuQueuedExec(`sh ${MOD_CTL} ${map[cleanPath]}`, 18000);
+        const r = await ksuQueuedExec(`${KSU_RUN_CTL} ${map[cleanPath]}`, 20000);
         try { return JSON.parse(r.stdout || "{}"); } catch (e) { return { ok: false }; }
       }
       if (cleanPath === "/api/appctrl/detail") {
         const m = /[?&]pkg=([^&]+)/.exec(path);
         const pkg = m ? decodeURIComponent(m[1]) : "";
-        const r = await ksuQueuedExec(`sh ${MOD_CTL} appctrl_detail ${shArg(pkg)}`, 12000);
+        const r = await ksuQueuedExec(`${KSU_RUN_CTL} appctrl_detail ${shArg(pkg)}`, 12000);
         try { return JSON.parse(r.stdout || "{}"); } catch (e) { return { ok: false }; }
       }
       if (cleanPath === "/api/app/meta") {
         const lblPath = "/data/adb/flow_engine/run/app_labels.json";
         const force = path.includes("force=1");
         const cmd = force
-          ? `sh ${MOD_CTL} sync_app_meta >/dev/null 2>&1; cat ${lblPath} 2>/dev/null || echo "{}"`
-          : `[ -s ${lblPath} ] || sh ${MOD_CTL} sync_app_meta >/dev/null 2>&1; cat ${lblPath} 2>/dev/null || echo "{}"`;
+          ? `${KSU_RUN_CTL} sync_app_meta >/dev/null 2>&1; cat ${lblPath} 2>/dev/null || echo "{}"`
+          : `[ -s ${lblPath} ] || ${KSU_RUN_CTL} sync_app_meta >/dev/null 2>&1; cat ${lblPath} 2>/dev/null || echo "{}"`;
         const r = await ksuQueuedExec(cmd, 25000);
         try {
           const parsed = JSON.parse(r.stdout || "{}");
@@ -419,7 +427,8 @@
 
     if (cleanPath === "/api/ctl" && bodyObj && bodyObj.cmd) {
       const args = [bodyObj.cmd].concat(bodyObj.args || []).map(shArg).join(" ");
-      const r = await ksuQueuedExec(`sh ${MOD_CTL} ${args}`, 22000);
+      const ctlTmo = (bodyObj.cmd === "maintenance" || bodyObj.cmd === "adblock_update") ? 120000 : 95000;
+      const r = await ksuQueuedExec(`${KSU_RUN_CTL} ${args}`, ctlTmo);
       try {
         const parsed = JSON.parse(r.stdout || "{}");
         return parsed;
@@ -429,7 +438,7 @@
     }
     if (cleanPath === "/api/hib/now") {
       const mode = (bodyObj && bodyObj.mode) ? bodyObj.mode : "auto";
-      const r = await ksuQueuedExec(`sh ${MOD_CTL} hibernate_now ${shArg(mode)}`, 22000);
+      const r = await ksuQueuedExec(`${KSU_RUN_CTL} hibernate_now ${shArg(mode)}`, 25000);
       try { return JSON.parse(r.stdout || "{}"); } catch (e) { return { ok: r.errno === 0 }; }
     }
     if (cleanPath === "/api/memory/action" && bodyObj) {
@@ -438,7 +447,7 @@
         return { ok: r.errno === 0, action: "force_stop", pkg: bodyObj.pkg };
       }
       if ((bodyObj.action === "freeze" || bodyObj.action === "unfreeze") && bodyObj.pkg) {
-        const r = await ksuQueuedExec(`sh ${MOD_CTL} freeze_toggle ${shArg(bodyObj.pkg)} ${shArg(bodyObj.action)}`, 8000);
+        const r = await ksuQueuedExec(`${KSU_RUN_CTL} freeze_toggle ${shArg(bodyObj.pkg)} ${shArg(bodyObj.action)}`, 8000);
         try { return JSON.parse(r.stdout || "{}"); } catch (e) { return { ok: r.errno === 0 }; }
       }
       if (bodyObj.action === "trim") {
@@ -493,7 +502,12 @@
 
   async function saveConf(key, val) {
     const r = await ctl("set_conf", key, val);
-    if (!r || !r.ok) showToast(t("toast.save_failed"));
+    if (!r || !r.ok) {
+      showToast(t("toast.save_failed"));
+    } else if (lastStateData && lastStateData.config) {
+      lastStateData.config[key] = r.value !== undefined ? r.value : val;
+      try { localStorage.setItem(CACHE_KEY_INIT, JSON.stringify(lastStateData)); } catch (e) {}
+    }
     return r;
   }
 
@@ -573,13 +587,22 @@
   }
 
   /* ---- Theme & Language ---- */
+  function getEffectiveTheme() {
+    if (curTheme === "light" || curTheme === "dark") return curTheme;
+    try {
+      if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) return "light";
+    } catch (e) {}
+    return "dark";
+  }
+
   function applyTheme(mode) {
-    curTheme = (mode === "light") ? "light" : "dark";
+    curTheme = (mode === "light" || mode === "dark") ? mode : "auto";
     try { localStorage.setItem(CACHE_KEY_THEME, curTheme); } catch (e) {}
-    document.body.classList.toggle("theme-light", curTheme === "light");
+    const eff = getEffectiveTheme();
+    document.body.classList.toggle("theme-light", eff === "light");
     setActiveSeg("theme-seg", "data-th", curTheme);
     if (HAS_NATIVE && typeof window.FlowNative.setThemeColors === "function") {
-      try { window.FlowNative.setThemeColors(curTheme === "light"); } catch (e) {}
+      try { window.FlowNative.setThemeColors(eff === "light"); } catch (e) {}
     }
     requestAnimationFrame(drawChart);
   }
@@ -611,6 +634,8 @@
   function applyLang(lang, announce = false) {
     const chosen = i18n.setLang(lang);
     setActiveSeg("lang-seg", "data-lang", chosen);
+    const activeSortBtn = $("drain-sort-menu")?.querySelector("button.active");
+    if (activeSortBtn) setText("drain-sort-lbl", activeSortBtn.textContent);
     updateSaverDesc();
     updateGbDesc();
     if (lastStateData) {
@@ -849,7 +874,8 @@
     const modePill = $("hero-mode-pill");
     if (modePill) {
       if (perf.game_active) {
-        modePill.textContent = t("mode.game_boost");
+        const tStage = Number(perf.game_thermal_stage || 0);
+        modePill.textContent = tStage > 0 ? t("mode.game_boost_therm", { s: tStage }) : t("mode.game_boost");
         modePill.className = "pill violet";
       } else if (perf.sleep_active) {
         modePill.textContent = t("mode.auto_sleep");
@@ -941,7 +967,8 @@
         const nowTs = Number(live.ts || Math.floor(Date.now() / 1000));
         const lastPt = stObj.fine[stObj.fine.length - 1];
         if (!lastPt || nowTs > lastPt[0]) {
-          stObj.fine.push([nowTs, Math.abs(ma), Number(batt.power_w || 0), tb]);
+          const sameSignMa = live.usb_online ? (ma > 0 ? ma : 0) : (ma < 0 ? -ma : 0);
+          stObj.fine.push([nowTs, sameSignMa, Math.round(Number(batt.power_w || 0) * 100), Math.round(tb * 10)]);
           if (stObj.fine.length > 720) stObj.fine.shift();
           stObj.end_ts = nowTs;
           lastTelData.ts = nowTs;
@@ -958,7 +985,8 @@
     setText("cyc-off", fmtDur(cyc.screen_off_sec || 0));
     setText("cyc-off-rate", fmtRate(cyc.off_pct_hr));
     setText("cyc-sleep", fmtDur(cyc.deep_sleep_sec || 0));
-    setText("cyc-sleep-rate", (cyc.screen_off_sec || 0) > 10 ? `${Number(cyc.deep_sleep_pct || 0).toFixed(1)}%` : "--");
+    const dsRate = Number(cyc.deep_sleep_pct_hr ?? -1);
+    setText("cyc-sleep-rate", dsRate >= 0 ? fmtRate(dsRate) : ((cyc.screen_off_sec || 0) > 10 ? `${Number(cyc.deep_sleep_pct || 0).toFixed(1)}%` : "--"));
     setText("cyc-sotma", Number(cyc.avg_sot_ma || 0) > 0 ? `${cyc.avg_sot_ma} mA` : "--");
     setText("cyc-offma", Number(cyc.avg_off_ma || 0) > 0 ? `${cyc.avg_off_ma} mA` : "--");
     setText("cyc-peak", Number(cyc.peak_temp_c || 0) > 0 ? `${Number(cyc.peak_temp_c).toFixed(1)}°C` : "--");
@@ -1000,18 +1028,37 @@
     setText("live-gpu-mhz", perf.gpu_mhz ? `${perf.gpu_mhz} MHz • ${perf.gpu_busy_pct || 0}%` : "--");
 
     // Battery Health summary
+    const hSamples = Number(batt.health_samples || 0);
+    if (prevHealthSamples < 0) prevHealthSamples = hSamples;
+    else if (hSamples > prevHealthSamples) {
+      prevHealthSamples = hSamples;
+      loadBatteryDetails(true);
+    }
     const rhPct = Number(batt.real_health_pct || 0);
     const rhMah = Number(batt.real_health_mah || 0);
     const dMah = Number(batt.design_mah || 5020);
-    if (Number(batt.health_samples || 0) > 0 && rhMah > 0) {
+    const minDsoc = Number(batt.health_min_dsoc || 35);
+    if (hSamples > 0 && rhMah > 0) {
       setText("real-health-pct", `${rhPct.toFixed(1)}%`);
-      setText("real-health-mah", `${Math.round(rhMah).toLocaleString()} / ${dMah.toLocaleString()} mAh (${batt.health_samples}x)`);
+      if (batt.health_active) {
+        const ds = Math.max(0, Number(batt.health_sess_peak || 0) - Number(batt.health_sess_start || 0));
+        const progTxt = ds >= minDsoc
+          ? t("bh.live_ready", { s: batt.health_sess_start || 0, e: batt.health_sess_peak || 0, d: ds })
+          : t("bh.live_prog", { s: batt.health_sess_start || 0, e: batt.health_sess_peak || 0, d: ds, min: minDsoc });
+        setText("real-health-mah", `${Math.round(rhMah).toLocaleString()} mAh (${hSamples}x) • ${progTxt}`);
+      } else {
+        setText("real-health-mah", `${Math.round(rhMah).toLocaleString()} / ${dMah.toLocaleString()} mAh (${hSamples}x)`);
+      }
     } else if (batt.health_active) {
-      setText("real-health-pct", t("bh.measuring"));
-      setText("real-health-mah", `${batt.health_sess_start}% → ${batt.health_sess_peak}% (+${Math.round(batt.health_sess_mah || 0)} mAh)`);
+      const ds = Math.max(0, Number(batt.health_sess_peak || 0) - Number(batt.health_sess_start || 0));
+      setText("real-health-pct", t("bh.calibrating"));
+      const progTxt = ds >= minDsoc
+        ? t("bh.live_ready", { s: batt.health_sess_start || 0, e: batt.health_sess_peak || 0, d: ds })
+        : t("bh.live_prog", { s: batt.health_sess_start || 0, e: batt.health_sess_peak || 0, d: ds, min: minDsoc });
+      setText("real-health-mah", `${progTxt} • ${t("bh.live_mah", { mah: Math.round(batt.health_sess_mah || 0) })}`);
     } else {
       setText("real-health-pct", `${Number(batt.chip_health_pct || 100).toFixed(1)}%`);
-      setText("real-health-mah", t("bh.need_session", { mah: Number(batt.chip_full_mah || dMah).toLocaleString(), min: batt.health_min_dsoc || 35 }));
+      setText("real-health-mah", t("bh.need_session", { mah: Number(batt.chip_full_mah || dMah).toLocaleString(), min: minDsoc }));
     }
     setText("chip-health-val", `${Number(batt.chip_full_mah || 0).toLocaleString()} mAh`);
     const cycN = Number(batt.cycle_count || 0);
@@ -1026,11 +1073,13 @@
     const grid = $("checks-grid");
     if (!grid || !d) return;
     const hc = d.health_checks || {};
+    const caps = d.capabilities || {};
     const zramGb = hc.zram_bytes ? (Number(hc.zram_bytes) / 1073741824).toFixed(1) : 0;
     const zramAlg = String(hc.zram_alg || "zRAM").toUpperCase();
     const upMig = Number(hc.sched_upmigrate ?? -1);
     const dnMig = Number(hc.sched_downmigrate ?? -1);
-    const checks = [
+    const tracerOff = hc.traced_enabled === "0" || hc.traced_enabled === "";
+    const checks = d.is_flow_kernel ? [
       ["flow_engined", Number(d.daemon_pid || 0) > 0, Number(d.daemon_pid || 0) > 0 ? "OK" : "WAIT"],
       [`${zramGb > 0 ? zramGb + "G " : ""}${zramAlg}`, Number(hc.zram_bytes || 0) >= 2147483648, zramAlg],
       [t("hc.mglru"), Number(hc.mglru || 0) > 0, Number(hc.mglru || 0) > 0 ? "ON" : "OFF"],
@@ -1038,7 +1087,16 @@
       [`IO ${hc.io_sched || "-"}`, !!hc.io_sched, hc.io_sched || "--"],
       [t("hc.rt_uclamp"), Number(hc.uclamp_rt) > 0, String(hc.uclamp_rt ?? "--")],
       [`Migrate ${upMig}/${dnMig}`, upMig > dnMig && upMig > 0, `${upMig}/${dnMig}`],
-      [t("hc.tracer_off"), hc.traced_enabled === "0" || hc.traced_enabled === "", hc.traced_enabled === "0" ? "OFF" : "ON"],
+      [t("hc.tracer_off"), tracerOff, tracerOff ? "OFF" : "ON"],
+    ] : [
+      ["flow_engined", Number(d.daemon_pid || 0) > 0, Number(d.daemon_pid || 0) > 0 ? "OK" : "WAIT"],
+      [`${zramGb > 0 ? zramGb + "G " : ""}${zramAlg}`, Number(hc.zram_bytes || 0) >= 1073741824, zramAlg],
+      [`IO ${hc.io_sched || "-"}`, !!hc.io_sched, hc.io_sched || "--"],
+      [`TCP ${String(hc.tcp_cc || "-").toUpperCase()}`, !!hc.tcp_cc, String(hc.tcp_cc || "--").toUpperCase()],
+      [t("hc.bypass_hw"), caps.bypass_supported !== false, caps.bypass_supported !== false ? "OK" : "N/A"],
+      [t("hc.cur_lim_hw"), caps.cur_limit_supported !== false, caps.cur_limit_supported !== false ? "OK" : "N/A"],
+      [t("hc.gpu_ok"), caps.gpu_available !== false, caps.gpu_available !== false ? "OK" : "N/A"],
+      [t("hc.tracer_off"), tracerOff, tracerOff ? "OFF" : "ON"],
     ];
     let okCount = 0;
     grid.innerHTML = checks.map(([lbl, ok, badge]) => {
@@ -1102,18 +1160,26 @@
       const c = it.d;
       if (it.kind === "chg") {
         const dsoc = Math.max(0, Number(c.end_soc || 0) - Number(c.start_soc || 0));
+        const usbTag = c.usb_type && c.usb_type !== "None" && c.usb_type !== "-" ? ` • ${c.usb_type.replace(/_/g, " ")}` : "";
+        const endTag = c.end_tag && c.end_tag !== "-" ? ` (${c.end_tag})` : "";
+        const tempTxt = Number(c.peak_temp_c || 0) > 0 ? ` • ${Number(c.peak_temp_c).toFixed(1)}°C` : "";
         return `<div class="detail-row">
           <div class="row-txt">
-            <div class="row-title"><span class="hist-badge chg">${escHtml(t("chist.badge_chg"))}</span><span class="row-title-txt">${escHtml(fmtDateShort(c.end_ts || c.start_ts))} • ${c.start_soc}% → ${c.end_soc}% (+${dsoc}%)</span></div>
-            <div class="row-sub tnum">${escHtml(t("hist.item_chg", { dur: fmtDur(c.dur_sec), mah: Math.round(c.mah_gained || 0), w: Number(c.avg_w || 0).toFixed(1), pw: Number(c.peak_w || 0).toFixed(1) }))}</div>
+            <div class="row-title"><span class="hist-badge chg">${escHtml(t("chist.badge_chg"))}</span><span class="row-title-txt">${escHtml(fmtDateShort(c.end_ts || c.start_ts))} • ${c.start_soc}% → ${c.end_soc}% (+${dsoc}%)${escHtml(usbTag)}${escHtml(endTag)}</span></div>
+            <div class="row-sub tnum">${escHtml(t("hist.item_chg", { dur: fmtDur(c.dur_sec), mah: Math.round(c.mah_gained || 0), w: Number(c.avg_w || 0).toFixed(1), pw: Number(c.peak_w || 0).toFixed(1) }))}${escHtml(tempTxt)}</div>
           </div>
           <span class="pill ok tnum">${Math.round(c.avg_ma || 0)} mA</span>
         </div>`;
       }
+      const disExtras = [];
+      if (Number(c.used_mah || 0) > 0) disExtras.push(`-${Math.round(c.used_mah)} mAh`);
+      if (Number(c.sot_pct_hr ?? -1) >= 0) disExtras.push(fmtRate(c.sot_pct_hr));
+      if (Number(c.peak_temp_c || 0) > 0) disExtras.push(t("chist.peak", { temp: Number(c.peak_temp_c).toFixed(1) }));
+      const disExtraStr = disExtras.length ? ` • ${disExtras.join(" • ")}` : "";
       return `<div class="detail-row">
         <div class="row-txt">
           <div class="row-title"><span class="hist-badge dis">${escHtml(t("chist.badge_dis"))}</span><span class="row-title-txt">${escHtml(fmtDateShort(c.ts || c.start_ts))} • ${c.start_soc}% → ${c.end_soc}%</span></div>
-          <div class="row-sub tnum">${escHtml(t("hist.item_dis", { sot: fmtDur(c.sot_sec), off: fmtDur(c.screen_off_sec), sleep: Number(c.deep_sleep_pct || 0).toFixed(1) }))}</div>
+          <div class="row-sub tnum">${escHtml(t("hist.item_dis", { sot: fmtDur(c.sot_sec), off: fmtDur(c.screen_off_sec), sleep: Number(c.deep_sleep_pct || 0).toFixed(1) }))}${escHtml(disExtraStr)}</div>
         </div>
         <span class="pill accent tnum">${Math.round(c.avg_sot_ma || 0)} mA</span>
       </div>`;
@@ -1142,27 +1208,46 @@
       }
     }
 
-    setText("hero-ver-badge", d.version || "v2.4.2");
+    setText("hero-ver-badge", d.version || "v2.5.0");
     setText("hero-kver", d.kernel_version || "--");
 
     // About & Settings Sheet info
     setText("ab-device", d.device || "--");
     setText("ab-android", `SDK ${d.sdk_int || "--"}`);
     setText("ab-kernel", d.kernel_version || "--");
-    setText("ab-ver", d.version || "v2.4.2");
+    setText("ab-ver", d.version || "v2.5.0");
 
     // Capabilities UI visibility
+    const bypassOk = caps.bypass_supported !== false;
     if ($("card-chg-speed")) $("card-chg-speed").classList.toggle("hidden", caps.cur_limit_supported === false);
     if ($("bypass-unsupported-note")) {
-      $("bypass-unsupported-note").classList.toggle("hidden", caps.bypass_supported !== false);
+      $("bypass-unsupported-note").textContent = t("bypass.unsupported_note");
+      $("bypass-unsupported-note").classList.toggle("hidden", bypassOk);
     }
-    if ($("chk-bypass")) $("chk-bypass").disabled = (caps.bypass_supported === false);
-    if ($("btn-test-bypass")) $("btn-test-bypass").disabled = (caps.bypass_supported === false);
+    ["chk-bypass", "chk-auto-bypass", "chk-bypass-notify", "chk-bypass-autooff", "btn-test-bypass", "btn-toggle-bypass"].forEach((id) => {
+      if ($(id)) $(id).disabled = !bypassOk;
+    });
+    if ($("tile-bypass")) $("tile-bypass").classList.toggle("disabled", !bypassOk);
+    const stockMaxMa = Number(caps.stock_charge_max_ma || 0);
     const btnMax = $("chg-speed-seg")?.querySelector('button[data-cma="0"]');
     if (btnMax) {
-      btnMax.textContent = caps.stock_charge_max_ma > 0
-        ? `${t("chg.speed_max")} ${(Number(caps.stock_charge_max_ma) / 1000).toFixed(1)}A`
+      btnMax.textContent = stockMaxMa > 0
+        ? `${t("chg.speed_max")} ${(stockMaxMa / 1000).toFixed(1)}A`
         : t("chg.speed_max");
+    }
+    $("chg-speed-seg")?.querySelectorAll("button[data-cma]").forEach((b) => {
+      const cma = Number(b.getAttribute("data-cma") || 0);
+      b.classList.toggle("hidden", cma > 0 && stockMaxMa > 0 && cma > stockMaxMa);
+    });
+
+    const kcalOk = caps.kcal_available !== false;
+    const kcalSubBtn = document.querySelector('[data-sub="perf-kcal"]');
+    if (kcalSubBtn) kcalSubBtn.classList.toggle("hidden", !kcalOk);
+    if ($("perf-kcal")) {
+      $("perf-kcal").classList.toggle("hidden", !kcalOk);
+      if (!kcalOk && $("perf-kcal").classList.contains("active")) {
+        document.querySelector('[data-sub="perf-kernel"]')?.click();
+      }
     }
 
     $("box-cpu-big")?.classList.toggle("hidden", caps.has_big_cluster === false);
@@ -1252,7 +1337,7 @@
 
     // Kernel Tuning dropdowns
     if (!tuningPopulated || d._forceTuning) {
-      tuningPopulated = true;
+      if (!fromCache) tuningPopulated = true;
       const fmtKhz = (k) => `${Math.round(Number(k) / 1000)} MHz`;
       const gdiv = Number(caps.gpu_freq_div || 1000000);
       const fmtGpu = (g) => `${Math.round(Number(g) / gdiv)} MHz`;
@@ -1338,9 +1423,10 @@
     const startTs = endTs - telWinSec;
     const pts = rawPts.filter((p) => Array.isArray(p) && p[0] >= startTs && p[0] <= endTs);
 
-    const colors = THEME_COLORS[curTheme] || THEME_COLORS.dark;
-    const padL = 8, padR = 8, padT = 10, padB = 12;
+    const colors = THEME_COLORS[getEffectiveTheme()] || THEME_COLORS.dark;
+    const padL = 8, padR = 8, padT = 12, padB = 18;
     const cw = w - padL - padR, ch = h - padT - padB;
+    const valAt = (p, ci) => (ci === 2 ? Number(p[2] || 0) / 100 : (ci === 3 ? Number(p[3] || 0) / 10 : Number(p[1] || 0)));
 
     ctx.strokeStyle = colors.grid;
     ctx.lineWidth = 1;
@@ -1353,35 +1439,72 @@
     });
 
     if (pts.length < 2) {
-      ctx.fillStyle = curTheme === "light" ? "#5F6A7E" : "#8E98AA";
+      ctx.fillStyle = colors.txt || "#8E98AA";
       ctx.font = "600 11px sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(t(telMode === "chg" ? "tel.no_charge" : "tel.collecting"), w / 2, h / 2);
       return;
     }
 
-    function plotIdx(colIdx, stroke, padMin) {
-      const vals = pts.map((p) => Number(p[colIdx] || 0));
+    function plotIdx(colIdx, stroke, padMin, fmtTick) {
+      const vals = pts.map((p) => valAt(p, colIdx));
       let mn = Math.min(...vals) - padMin;
       let mx = Math.max(...vals) + padMin;
       if (mx <= mn) mx = mn + 1;
       const spanTs = Math.max(1, endTs - startTs);
+      const coords = pts.map((p) => [
+        padL + ((p[0] - startTs) / spanTs) * cw,
+        padT + ch - ((valAt(p, colIdx) - mn) / (mx - mn)) * ch,
+      ]);
+      const grad = ctx.createLinearGradient(0, padT, 0, padT + ch);
+      grad.addColorStop(0, stroke);
+      grad.addColorStop(1, "transparent");
+      ctx.save();
+      ctx.globalAlpha = 0.14;
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(coords[0][0], padT + ch);
+      coords.forEach(([x, y]) => ctx.lineTo(x, y));
+      ctx.lineTo(coords[coords.length - 1][0], padT + ch);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
       ctx.strokeStyle = stroke;
       ctx.lineWidth = 2.2;
       ctx.lineJoin = "round";
       ctx.beginPath();
-      pts.forEach((p, idx) => {
-        const x = padL + ((p[0] - startTs) / spanTs) * cw;
-        const y = padT + ch - ((Number(p[colIdx] || 0) - mn) / (mx - mn)) * ch;
+      coords.forEach(([x, y], idx) => {
         if (idx === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       });
       ctx.stroke();
+      return fmtTick ? [fmtTick(mx), fmtTick(mn)] : null;
     }
 
-    if (telSeriesVis.ma) plotIdx(1, colors.ok, 40);
-    if (telSeriesVis.w) plotIdx(2, colors.accent, 0.3);
-    if (telSeriesVis.t) plotIdx(3, colors.warn, 1.5);
+    let yTicks = null;
+    if (telSeriesVis.ma) yTicks = plotIdx(1, colors.ok, 40, (v) => `${Math.round(v)}mA`);
+    if (telSeriesVis.w) {
+      const wt = plotIdx(2, colors.accent, 0.3, (v) => `${v.toFixed(1)}W`);
+      if (!yTicks) yTicks = wt;
+    }
+    if (telSeriesVis.t) {
+      const tt = plotIdx(3, colors.warn, 1.5, (v) => `${v.toFixed(0)}°C`);
+      if (!yTicks) yTicks = tt;
+    }
+
+    ctx.fillStyle = colors.txt || "#8E98AA";
+    ctx.font = "600 9.5px sans-serif";
+    if (yTicks) {
+      ctx.textAlign = "left";
+      ctx.fillText(yTicks[0], padL + 2, padT + 9);
+      ctx.fillText(yTicks[1], padL + 2, padT + ch - 3);
+    }
+    const fmtTickTm = (ts) => new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+    ctx.textAlign = "left";
+    ctx.fillText(fmtTickTm(startTs), padL + 2, h - 3);
+    ctx.textAlign = "right";
+    ctx.fillText(isLive ? "Live" : fmtTickTm(endTs), padL + cw - 2, h - 3);
   }
 
   function renderTelemetry(d) {
@@ -1396,7 +1519,8 @@
     const pts = rawPts.filter((p) => Array.isArray(p) && p[0] >= startTs && p[0] <= endTs);
 
     if (stream.start_ts > 0 && stream.end_ts > 0) {
-      setText("tel-range-pill", `${fmtDateShort(stream.start_ts)} → ${fmtDateShort(stream.end_ts)}`);
+      const rngTxt = `${fmtDateShort(stream.start_ts)} → ${fmtDateShort(stream.end_ts)}`;
+      setText("tel-range-pill", isLive ? rngTxt : `${t(telMode === "chg" ? "tel.last_charge" : "tel.last_discharge")} • ${rngTxt}`);
     } else {
       setText("tel-range-pill", t(telMode === "chg" ? "tel.no_charge" : "tel.collecting"));
     }
@@ -1406,7 +1530,7 @@
       let sW = 0, mnW = 1e9, mxW = -1e9;
       let sT = 0, mnT = 1e9, mxT = -1e9;
       for (const p of pts) {
-        const ma = Number(p[1] || 0), w = Number(p[2] || 0), tc = Number(p[3] || 0);
+        const ma = Number(p[1] || 0), w = Number(p[2] || 0) / 100, tc = Number(p[3] || 0) / 10;
         sMa += ma; if (ma < mnMa) mnMa = ma; if (ma > mxMa) mxMa = ma;
         sW += w; if (w < mnW) mnW = w; if (w > mxW) mxW = w;
         sT += tc; if (tc < mnT) mnT = tc; if (tc > mxT) mxT = tc;
@@ -1444,13 +1568,15 @@
       return;
     }
     const metricVal = (x) => {
-      if (drainSort === "rate") return Number(x.drain_rate_pct_hr || 0);
+      if (drainSort === "rate") return Number(x.pct_hr || 0);
       if (drainSort === "time") return Number(x.fg_sec || 0) + Number(x.bg_sec || 0);
-      if (drainSort === "net") return Number(x.rx_bytes || 0) + Number(x.tx_bytes || 0);
+      if (drainSort === "launches") return Number(x.launches || 0);
+      if (drainSort === "net") return Number(x.data_bytes ?? ((x.wifi_bytes || 0) + (x.mobile_bytes || 0)));
       return Number(x.mah || 0);
     };
     const sorted = appDrainItems.slice().sort((a, b) => metricVal(b) - metricVal(a));
-    const maxMah = Math.max(...sorted.map((x) => Number(x.mah || 0)), 1);
+    const maxVal = Math.max(...sorted.map(metricVal), 1);
+    const totalTraffic = Number(appSummary.total_data_bytes || 0);
     setText("app-usage-count", t("apps.tracked", { n: sorted.length }));
 
     box.innerHTML = "";
@@ -1458,36 +1584,53 @@
       const card = document.createElement("div");
       card.className = "app-drain-card";
       const mah = Number(x.mah || 0);
-      const pctBar = Math.min(100, Math.round((mah / maxMah) * 100));
-      const rate = Number(x.drain_rate_pct_hr || 0);
-      const fgTxt = fmtDurShort(x.fg_sec || 0);
-      const netTxt = fmtBytes((x.rx_bytes || 0) + (x.tx_bytes || 0));
+      const pctBar = Math.min(100, Math.round((metricVal(x) / maxVal) * 100));
+      const rate = Number(x.pct_hr || 0);
+      const fgSec = Number(x.fg_sec || 0);
+      const bgSec = Number(x.bg_sec || 0);
+      const ln = Number(x.launches || 0);
+      const dataBytes = Number(x.data_bytes ?? ((x.wifi_bytes || 0) + (x.mobile_bytes || 0)));
+      const netTxt = fmtBytes(dataBytes);
       const lbl = nicePkgLabel(x.pkg);
-      const ratePrefix = rate > 0 ? t("apps.rate_lbl", { rate: rate.toFixed(1) }) : "";
+      const topParts = [t("app.fg_used", { dur: fmtDurShort(fgSec) })];
+      if (ln > 0) topParts.push(ln === 1 ? t("app.launch_one", { n: ln }) : t("app.launch_many", { n: ln }));
+      const bgTxt = bgSec >= 60 ? t("app.bg_plus", { dur: fmtDurShort(bgSec) }) : (bgSec > 0 ? t("app.bg_lt1") : t("app.bg_zero"));
+      const subParts = [];
+      if (rate > 0) subParts.push(`${rate.toFixed(1)}${t("unit.pct_hr")}`);
+      subParts.push(bgTxt);
+      subParts.push(t("app.data_lbl", { size: netTxt }));
+      const shareTxt = totalTraffic > 0 ? `${((dataBytes / totalTraffic) * 100).toFixed(1)}%` : "0%";
       card.innerHTML = `
         <div class="app-drain-top">
           <div class="row-left">
             ${renderAppAvatarHtml(x.pkg)}
             <div class="row-txt">
               <div class="row-title"><span class="row-title-txt">${escHtml(lbl)}</span></div>
-              <div class="row-sub tnum">${escHtml(t("apps.drain_row", { fg: fgTxt, net: netTxt }))}</div>
+              <div class="row-sub tnum">${escHtml(topParts.join(" • "))}</div>
             </div>
           </div>
           <div style="font-size:13px;font-weight:800;color:var(--ok)" class="tnum">${Math.round(mah)} mAh</div>
         </div>
         <div class="app-bar"><div class="app-bar-fill" style="width:${pctBar}%"></div></div>
-        <div class="row-sub tnum">${escHtml(ratePrefix)}${escHtml(t("apps.cpu_lbl", { cpu: fmtDur(x.cpu_sec || 0) }))}</div>`;
+        <div class="row-sub tnum">${escHtml(subParts.join(" • "))}</div>`;
       card.addEventListener("click", () => {
         const amIcon = $("am-icon");
         if (amIcon) amIcon.innerHTML = renderAppAvatarHtml(x.pkg);
         setText("am-name", lbl);
         setText("am-pkg", x.pkg);
         setText("am-mah", `${Math.round(mah)} mAh`);
-        setText("am-rate", `${Number(x.pct || 0).toFixed(1)}% • ${rate.toFixed(1)}${t("unit.pct_hr")}`);
-        setText("am-fg", fmtDur(x.fg_sec || 0));
-        setText("am-bg", fmtDur(x.bg_sec || 0));
+        setText("am-pct", `${Number(x.pct || 0).toFixed(1)}%`);
+        setText("am-rate", `${rate.toFixed(1)}${t("unit.pct_hr")}`);
+        setText("am-fg", fmtDur(fgSec));
+        setText("am-launches", String(ln));
+        setText("am-bg", fmtDur(bgSec));
+        setText("am-fgs", fmtDur(x.fgs_sec || 0));
         setText("am-cpu", fmtDur(x.cpu_sec || 0));
-        setText("am-net", netTxt);
+        setText("am-uid", x.uid || "--");
+        setText("am-wifi", fmtBytes(x.wifi_bytes || 0));
+        setText("am-mob", fmtBytes(x.mobile_bytes || 0));
+        setText("am-data", netTxt);
+        setText("am-share", shareTxt);
         $("app-modal")?.classList.remove("hidden");
       });
       box.appendChild(card);
@@ -1624,9 +1767,9 @@
               <option value="balanced_plus"${g.prof === "balanced_plus" ? " selected" : ""}>${escHtml(t("gb.prof_bal"))}</option>
               <option value="competitive"${g.prof === "competitive" ? " selected" : ""}>${escHtml(t("gb.prof_pro"))}</option>
             </select>
-            <select class="mini-select gb-s-sel" aria-label="Scale">
-              ${["1.0", "0.85", "0.75", "0.65"].map((s) => `<option value="${s}"${g.scale === s ? " selected" : ""}>${s}x</option>`).join("")}
-            </select>` : ""}
+            ${lastStateData?.capabilities?.game_downscale_supported !== false ? `<select class="mini-select gb-s-sel" aria-label="Scale">
+              ${["1.0", "0.9", "0.85", "0.8", "0.75", "0.7", "0.65"].map((s) => `<option value="${s}"${g.scale === s ? " selected" : ""}>${s}x</option>`).join("")}
+            </select>` : ""}` : ""}
           <button type="button" class="chip-btn ${g.inGame ? "on-ok" : ""}">${escHtml(t(g.inGame ? "gb.btn_boosted" : "gb.btn_add"))}</button>
         </div>`;
 
@@ -1707,6 +1850,10 @@
       });
     }
     if (gsRes && gsRes.ok) gameStateCache = gsRes;
+    if (!appsRes?.ok && !allAppsList.length && !gsRes?.ok && !gameStateCache) {
+      if (box) box.innerHTML = `<div class="empty-note">${escHtml(t("err.load_failed"))}</div>`;
+      return;
+    }
     renderGames();
   }
 
@@ -1727,7 +1874,13 @@
     frzSet.forEach((p) => pkgs.add(p));
 
     const caps = (lastStateData && lastStateData.capabilities) || {};
-    const protSet = new Set([caps.home_launcher, caps.ime_pkg, caps.root_mgr_pkg, "com.flow.monitor.ui", "com.android.systemui", "com.termux"].filter(Boolean));
+    const protSet = new Set([
+      caps.home_launcher, caps.ime_pkg, caps.root_mgr_pkg,
+      "com.flow.monitor.ui", "com.android.systemui", "com.termux",
+      "com.android.phone", "com.android.providers.telephony", "com.android.mms",
+      "com.google.android.gms", "com.android.vending", "com.android.settings",
+      "com.android.keychain", "com.topjohnwu.magisk", "me.weishu.kernelsu", "me.bmax.apatch",
+    ].filter(Boolean));
 
     const list = Array.from(pkgs).map((pkg) => ({
       pkg,
@@ -1833,6 +1986,10 @@
       });
     }
     if (hibRes && hibRes.ok) hibStateCache = hibRes;
+    if (!appsRes?.ok && !allAppsList.length && !hibRes?.ok && !hibStateCache) {
+      if (box) box.innerHTML = `<div class="empty-note">${escHtml(t("err.load_failed"))}</div>`;
+      return;
+    }
     renderHibApps();
   }
 
@@ -1907,6 +2064,8 @@
     if (d && d.ok) {
       dozeCache = d;
       renderDozeApps();
+    } else if (!dozeCache && box) {
+      box.innerHTML = `<div class="empty-note">${escHtml(t("err.load_failed"))}</div>`;
     }
   }
 
@@ -2418,6 +2577,8 @@
     }
     if ($("btn-cx-up")) $("btn-cx-up").disabled = isHome;
     if (renBtn) renBtn.disabled = (cxSelected.size !== 1 || isTrash);
+    if ($("cx-act-copy")) $("cx-act-copy").disabled = isTrash;
+    if ($("cx-act-move")) $("cx-act-move").disabled = isTrash;
 
     setText("cx-sort-lbl", t(`cx.sort_${cxSort}`));
     $("cx-sort-menu")?.querySelectorAll("button").forEach((o) => {
@@ -2867,37 +3028,57 @@
     // 4. Deduplicator
     const dupGroups = d.duplicates?.groups || [];
     const dupDl = d.dup_downloads?.items || [];
+    const seenDupPaths = new Set();
     const dupPaths = [];
+    let dupTotalBytes = 0;
     let dupBody = "";
     dupGroups.forEach((g) => {
+      const grpCopies = (g.copies || []).filter((cp) => {
+        if (!cp || !cp.path || seenDupPaths.has(cp.path)) return false;
+        seenDupPaths.add(cp.path);
+        return true;
+      });
+      if (!grpCopies.length) return;
       dupBody += `<div class="cln-dup-grp"><div class="cln-dup-keep">${escHtml(t("cln.keep_lbl", { name: g.keep?.name || "--" }))} • ${fmtBytes(g.size || 0)}</div>`;
-      (g.copies || []).forEach((cp) => {
+      grpCopies.forEach((cp) => {
         dupPaths.push(cp.path);
+        dupTotalBytes += Number(cp.size || g.size || 0);
         dupBody += `<div class="detail-row" style="margin-top:4px"><div class="row-txt" style="flex:1;min-width:0"><div class="row-title"><span class="row-title-txt">${escHtml(cp.name)}</span></div><div class="row-sub">${escHtml(cp.path)}</div></div>
           <input type="checkbox" class="cln-chk" data-ceng="dup" data-ckey="${escHtml(cp.path)}"${!clnDeselected.dup.has(cp.path) ? " checked" : ""}></div>`;
       });
       dupBody += `</div>`;
     });
-    if (dupDl.length) {
-      dupBody += `<div class="wl-group-lbl">${escHtml(t("cln.dup_dl_lbl"))}</div>` + dupDl.map((x) => {
+    const dupDlFiltered = dupDl.filter((x) => {
+      if (!x || !x.path || seenDupPaths.has(x.path)) return false;
+      seenDupPaths.add(x.path);
+      return true;
+    });
+    if (dupDlFiltered.length) {
+      dupBody += `<div class="wl-group-lbl">${escHtml(t("cln.dup_dl_lbl"))}</div>` + dupDlFiltered.map((x) => {
         dupPaths.push(x.path);
+        dupTotalBytes += Number(x.size || 0);
         return `<div class="detail-row"><div class="row-txt" style="flex:1;min-width:0"><div class="row-title"><span class="row-title-txt">${escHtml(x.name)}</span></div><div class="row-sub">${escHtml(x.path)} • ${fmtBytes(x.size || 0)}</div></div>
           <input type="checkbox" class="cln-chk" data-ceng="dup" data-ckey="${escHtml(x.path)}"${!clnDeselected.dup.has(x.path) ? " checked" : ""}></div>`;
       }).join("");
     }
     if (!dupBody) dupBody = `<div class="empty-note">${escHtml(t("cln.nothing"))}</div>`;
-    const dupSel = Array.from(new Set(dupPaths)).filter((p) => !clnDeselected.dup.has(p));
-    box.appendChild(addEngineCard("dup", t("cln.eng_dup"), t("cln.eng_dup_h"), (d.duplicates?.bytes || 0) + (d.dup_downloads?.bytes || 0), dupBody, dupSel.length, () => runCleanAction("duplicates", { paths: dupSel })));
+    const dupSel = dupPaths.filter((p) => !clnDeselected.dup.has(p));
+    const dupDisplayBytes = dupTotalBytes > 0 ? dupTotalBytes : Number(d.duplicates?.bytes || 0);
+    box.appendChild(addEngineCard("dup", t("cln.eng_dup"), t("cln.eng_dup_h"), dupDisplayBytes, dupBody, dupSel.length, () => runCleanAction("duplicates", { paths: dupSel })));
 
     // 5. Unused Apps (>= 30d)
     const unusedItems = d.unused?.items || [];
     const unusedBody = unusedItems.length
-      ? unusedItems.map((u) => `<div class="detail-row unused-app-row" data-upkg="${escHtml(u.pkg)}" style="cursor:pointer">
-          <div class="row-left">${renderAppAvatarHtml(u.pkg)}
-            <div class="row-txt"><div class="row-title"><span class="row-title-txt">${escHtml(nicePkgLabel(u.pkg))}</span></div><div class="row-sub tnum">${escHtml(t("cln.unused_days", { d: u.unused_days, sz: fmtBytes(u.total_bytes || 0) }))}</div></div>
-          </div>
-          <svg class="tile-chev-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
-        </div>`).join("")
+      ? unusedItems.map((u) => {
+          const cachedApp = (anAppsCache?.apps || []).find((x) => x.pkg === u.pkg);
+          const uBytes = Number(u.total_bytes || cachedApp?.total_bytes || 0);
+          return `<div class="detail-row unused-app-row" data-upkg="${escHtml(u.pkg)}" data-ubytes="${uBytes}" style="cursor:pointer">
+            <div class="row-left">${renderAppAvatarHtml(u.pkg)}
+              <div class="row-txt"><div class="row-title"><span class="row-title-txt">${escHtml(nicePkgLabel(u.pkg))}</span></div><div class="row-sub tnum">${escHtml(t("cln.unused_days", { d: u.unused_days, sz: fmtBytes(uBytes) }))}</div></div>
+            </div>
+            <svg class="tile-chev-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+          </div>`;
+        }).join("")
       : `<div class="empty-note">${escHtml(t("cln.nothing"))}</div>`;
     box.appendChild(addEngineCard("unused", t("cln.eng_unused"), t("cln.eng_unused_h"), d.unused?.bytes || 0, `<div class="detail-list">${unusedBody}</div>`, 0, null));
 
@@ -2914,7 +3095,8 @@
     box.querySelectorAll(".unused-app-row").forEach((row) => {
       row.addEventListener("click", () => {
         const pkg = row.getAttribute("data-upkg");
-        const match = (anAppsCache?.apps || []).find((x) => x.pkg === pkg) || { pkg, app_bytes: 0, data_bytes: 0, cache_bytes: 0, total_bytes: 0, user_app: true, disabled: false, ext_data_path: "" };
+        const uBytes = Number(row.getAttribute("data-ubytes") || 0);
+        const match = (anAppsCache?.apps || []).find((x) => x.pkg === pkg) || { pkg, app_bytes: 0, data_bytes: 0, cache_bytes: 0, total_bytes: uBytes, user_app: true, disabled: false, ext_data_path: "" };
         openStorAppModal(match);
       });
     });
@@ -3071,19 +3253,28 @@
   }
 
   async function openGuardAppModal(pkg) {
+    const seq = ++mgReqSeq;
+    currentMgDetail = null;
     setText("mg-name", nicePkgLabel(pkg));
     setText("mg-pkg", pkg);
     if ($("mg-icon")) $("mg-icon").innerHTML = renderAppAvatarHtml(pkg);
     $("mg-prot-note")?.classList.add("hidden");
+    ["chk-mg-boot", "chk-mg-bg", "chk-mg-clip", "chk-mg-loc", "chk-mg-wake", "btn-mg-debloat"].forEach((id) => {
+      if ($(id)) $(id).disabled = true;
+    });
     $("modal-guard-app")?.classList.remove("hidden");
     const d = await apiGet(`/api/appctrl/detail?pkg=${encodeURIComponent(pkg)}`);
-    if (!d || !d.ok) { showToast(d?.err || "Load failed"); return; }
+    if (seq !== mgReqSeq) return;
+    if (!d || !d.ok) { showToast(d?.err || t("err.load_failed")); return; }
     currentMgDetail = d;
     $("mg-prot-note")?.classList.toggle("hidden", !d.protected);
     if ($("chk-mg-boot")) {
       $("chk-mg-boot").checked = !!d.autostart_blocked;
       $("chk-mg-boot").disabled = !!d.protected || !d.has_boot;
     }
+    ["chk-mg-bg", "chk-mg-clip", "chk-mg-loc", "chk-mg-wake"].forEach((id) => {
+      if ($(id)) $(id).disabled = false;
+    });
     if ($("chk-mg-bg")) $("chk-mg-bg").checked = !!d.run_bg;
     if ($("chk-mg-clip")) $("chk-mg-clip").checked = !!d.clipboard;
     if ($("chk-mg-loc")) $("chk-mg-loc").checked = !!d.location;
@@ -3098,16 +3289,23 @@
   async function loadAdblockState(force = false) {
     const r = await apiGet("/api/adblock/state" + (force ? "?force=1" : ""));
     if (r && r.ok) { guardAdbCache = r; renderAdblockCard(); }
+    else if (!guardAdbCache) setText("adb-domains", t("err.load_failed"));
   }
 
   async function loadFirewallState(force = false) {
     const r = await apiGet("/api/firewall/state" + (force ? "?force=1" : ""));
     if (r && r.ok) { guardFwCache = r; renderFirewallList(); }
+    else if (!guardFwCache && $("fw-apps-list")) {
+      $("fw-apps-list").innerHTML = `<div class="empty-note">${escHtml(t("err.load_failed"))}</div>`;
+    }
   }
 
   async function loadAppCtrlState(force = false) {
     const r = await apiGet("/api/appctrl/state" + (force ? "?force=1" : ""));
     if (r && r.ok) { guardAcCache = r; renderAppCtrlList(); }
+    else if (!guardAcCache && $("ac-apps-list")) {
+      $("ac-apps-list").innerHTML = `<div class="empty-note">${escHtml(t("err.load_failed"))}</div>`;
+    }
   }
 
   async function loadGuardSection(force = false) {
@@ -3782,13 +3980,16 @@
     });
 
     // Sliders (smooth drag + save on change)
-    const bindRange = (rid, lid, unit, key, extraChange) => {
+    const bindRange = (rid, lid, unit, key, extraChange, onInput) => {
       const el = $(rid);
       if (!el) return;
       el.addEventListener("pointerdown", () => { isInteracting = true; });
       el.addEventListener("pointerup", () => { isInteracting = false; });
       el.addEventListener("pointercancel", () => { isInteracting = false; });
-      el.addEventListener("input", () => setText(lid, `${el.value}${unit}`));
+      el.addEventListener("input", () => {
+        setText(lid, `${el.value}${unit}`);
+        if (onInput) onInput(Number(el.value), el);
+      });
       el.addEventListener("change", async () => {
         isInteracting = false;
         const val = Number(el.value);
@@ -3801,23 +4002,37 @@
     bindRange("rng-lim-stop", "lbl-lim-stop", "%", "charge_limit_stop", async (stopV) => {
       await saveConf("charge_limit_stop", stopV);
       const resEl = $("rng-lim-res");
-      if (resEl && Number(resEl.value) >= stopV) {
-        const fixed = Math.max(20, stopV - 5);
+      if (resEl && Number(resEl.value) > stopV - 2) {
+        const fixed = Math.max(20, stopV - 2);
         resEl.value = fixed;
         setText("lbl-lim-res", `${fixed}%`);
         if (lastStateData?.config) lastStateData.config.charge_limit_resume = fixed;
         await saveConf("charge_limit_resume", fixed);
       }
+    }, (stopV) => {
+      const resEl = $("rng-lim-res");
+      if (resEl && Number(resEl.value) > stopV - 2) {
+        const fixed = Math.max(20, stopV - 2);
+        resEl.value = fixed;
+        setText("lbl-lim-res", `${fixed}%`);
+      }
     });
     bindRange("rng-lim-res", "lbl-lim-res", "%", "charge_limit_resume", async (resV) => {
       const stopV = Number($("rng-lim-stop")?.value || 80);
-      const clamped = Math.min(resV, stopV - 1);
+      const clamped = Math.min(resV, Math.max(20, stopV - 2));
       if (clamped !== resV && $("rng-lim-res")) {
         $("rng-lim-res").value = clamped;
         setText("lbl-lim-res", `${clamped}%`);
       }
       if (lastStateData?.config) lastStateData.config.charge_limit_resume = clamped;
       await saveConf("charge_limit_resume", clamped);
+    }, (resV, el) => {
+      const stopV = Number($("rng-lim-stop")?.value || 80);
+      const clamped = Math.min(resV, Math.max(20, stopV - 2));
+      if (clamped !== resV) {
+        el.value = clamped;
+        setText("lbl-lim-res", `${clamped}%`);
+      }
     });
     bindRange("rng-tguard", "lbl-tguard", "°C", "charge_temp_limit_c");
     bindRange("rng-twarn", "lbl-twarn", "°C", "temp_warn_c");
@@ -3942,6 +4157,9 @@
       } else if (r.verdict === "supported") {
         box.className = "result-banner ok";
         box.textContent = t("chg.bp_pass", { node: r.node, before: r.before_ma, during: r.during_ma, status: r.status });
+      } else if (r.verdict === "unsupported") {
+        box.className = "result-banner err";
+        box.textContent = t("bypass.unsupported_note");
       } else {
         box.className = "result-banner warn";
         box.textContent = t("chg.bp_partial", { verdict: String(r.verdict || "partial").toUpperCase(), before: r.before_ma, during: r.during_ma });
@@ -4037,14 +4255,14 @@
       });
       const r = await ctl("set_kcal", ...p, v);
       if (r && r.ok) showToast(t("kcal.toast_preset", { name: v }));
-      else showToast(t(r?.err === "unsupported" ? "kcal.toast_unsup" : "kcal.toast_err"));
+      else showToast(t((r?.err === "kcal_unsupported" || r?.err === "unsupported") ? "kcal.toast_unsup" : "kcal.toast_err"));
     });
     $("btn-apply-kcal")?.addEventListener("click", async () => {
       const vals = kRngs.map((id) => $(id)?.value || 255);
       kcalDirty = false;
       const r = await ctl("set_kcal", ...vals, "custom");
       if (r && r.ok) showToast(t("kcal.toast_applied"));
-      else showToast(t(r?.err === "unsupported" ? "kcal.toast_unsup" : "kcal.toast_err"));
+      else showToast(t((r?.err === "kcal_unsupported" || r?.err === "unsupported") ? "kcal.toast_unsup" : "kcal.toast_err"));
     });
 
     // Hibernator Now + Search
@@ -4121,6 +4339,7 @@
         else if (tab === "page-perf" && (sub === "perf-gb" || !sub)) await loadGameSection(true);
         else if (tab === "page-system" && (sub === "sys-hib" || !sub)) await loadHibSection(true);
         else if (tab === "page-system" && sub === "sys-doze") await loadDozeSection(true);
+        else if (tab === "page-system" && sub === "sys-guard") await loadGuardSection(true);
         const sec = ((performance.now() - t0) / 1000).toFixed(2);
         showToast(`${t("toast.refreshed")} (${sec}s)`);
       } finally {
@@ -4155,7 +4374,7 @@
       if (res) {
         res.className = "result-banner " + (r && r.ok ? "ok" : "err");
         res.innerHTML = r && r.ok
-          ? t("bak.exported", { path: escHtml(r.path || ""), keys: r.keys || 0, games: r.games || 0, hib: r.hibernator || 0 })
+          ? t("bak.exported", { path: escHtml(r.path || ""), keys: r.keys || 0, games: r.games || 0, hib: r.hib_apps ?? r.hibernator ?? 0 })
           : escHtml(t("bak.export_err", { err: r?.err || "unknown" }));
       }
     });
@@ -4169,7 +4388,7 @@
         res.className = "result-banner " + (r && r.ok ? "ok" : "err");
         res.innerHTML = r && r.ok
           ? t("bak.imported", { keys: r.restored_keys || 0, games: r.restored_games || 0, hib: r.restored_hib || 0 })
-          : escHtml(t(r?.err === "missing" ? "bak.import_missing" : "bak.import_err", { err: r?.err || "unknown" }));
+          : escHtml(t((r?.err === "backup_not_found" || r?.err === "missing") ? "bak.import_missing" : "bak.import_err", { err: r?.err || "unknown" }));
       }
       if (r && r.ok) {
         tuningPopulated = false;
@@ -4177,13 +4396,16 @@
         gameStateCache = null;
         hibStateCache = null;
         dozeCache = null;
+        guardAdbCache = null;
+        guardFwCache = null;
+        guardAcCache = null;
         const st = await apiGet("/api/state");
         if (st && st.ok) applyState(st);
       }
     });
     $("btn-copy-diag")?.addEventListener("click", async () => {
       const payload = JSON.stringify({
-        version: lastStateData?.version || "v2.4.2",
+        version: lastStateData?.version || "v2.5.0",
         device: lastStateData?.device,
         sdk: lastStateData?.sdk_int,
         kernel: lastStateData?.kernel_version,
@@ -4199,6 +4421,19 @@
     });
 
     window.addEventListener("resize", () => requestAnimationFrame(drawChart));
+    window.addEventListener("pagehide", () => {
+      alive = false;
+      clearTimeout(liveTimer);
+      liveTimer = null;
+    });
+    try {
+      const mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)");
+      if (mq) {
+        const onSysTheme = () => { if (curTheme === "auto") applyTheme("auto"); };
+        if (typeof mq.addEventListener === "function") mq.addEventListener("change", onSysTheme);
+        else if (typeof mq.addListener === "function") mq.addListener(onSysTheme);
+      }
+    } catch (e) {}
   }
 
   /* ---- 1 Hz Non-Overlapping Live Loop ---- */
@@ -4231,9 +4466,18 @@
 
   /* ---- Boot Initialization ---- */
   async function init() {
-    let savedTheme = "dark";
-    try { savedTheme = localStorage.getItem(CACHE_KEY_THEME) || "dark"; } catch (e) {}
+    let savedTheme = "auto";
+    try { savedTheme = localStorage.getItem(CACHE_KEY_THEME) || "auto"; } catch (e) {}
     applyTheme(savedTheme);
+    if (!HAS_NATIVE) {
+      try {
+        const cs = getComputedStyle(document.documentElement);
+        const wTop = cs.getPropertyValue("--window-inset-top").trim();
+        const wBot = cs.getPropertyValue("--window-inset-bottom").trim();
+        if (wTop && wTop !== "0px") document.documentElement.style.setProperty("--sat", wTop);
+        if (wBot && wBot !== "0px") document.documentElement.style.setProperty("--sab", wBot);
+      } catch (e) {}
+    }
     applyLang(i18n.getLang(), false);
     bindUi();
 

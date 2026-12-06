@@ -57,7 +57,25 @@ def ensure_app_keys():
             ["openssl", "rsa", "-in", key_pem, "-pubout", "-outform", "DER", "-out", pub_der],
             check=True,
         )
+    os.chmod(key_pem, 0o600)
     return key_pem, cert_der, pub_der
+
+
+def read_module_version():
+    prop_path = os.path.join(ROOT, "module.prop")
+    ver = ""
+    ver_code = ""
+    with open(prop_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("version="):
+                ver = line.split("=", 1)[1].strip()
+            elif line.startswith("versionCode="):
+                ver_code = line.split("=", 1)[1].strip()
+    if not ver or not ver_code.isdigit():
+        raise RuntimeError(f"Invalid version/versionCode in {prop_path}: {ver!r} / {ver_code!r}")
+    ver_name = ver[1:] if ver.startswith("v") else ver
+    return ver, ver_name, ver_code
 
 
 def _sdf_squircle(x, y, half, power=4.2):
@@ -153,6 +171,7 @@ def generate_launcher_png(out_paths, size=192):
 
 def build_apk():
     key_pem, cert_der, pub_der = ensure_app_keys()
+    _, ver_name, ver_code = read_module_version()
 
     icon_app_path = os.path.join(APP_SRC, "res", "drawable-nodpi", "ic_launcher.png")
     icon_web_path = os.path.join(WEBROOT_DIR, "icon.png")
@@ -183,8 +202,9 @@ def build_apk():
         os.makedirs(assets_web, exist_ok=True)
         for fn in ("index.html", "style.css", "i18n.js", "app.js", "icon.png"):
             src = os.path.join(WEBROOT_DIR, fn)
-            if os.path.exists(src):
-                shutil.copy2(src, os.path.join(assets_web, fn))
+            if not os.path.exists(src):
+                raise FileNotFoundError(f"Missing required webroot asset: {src}")
+            shutil.copy2(src, os.path.join(assets_web, fn))
 
         subprocess.run(
             [AAPT2, "compile", "--dir", os.path.join(APP_SRC, "res"), "-o", res_compiled],
@@ -209,9 +229,9 @@ def build_apk():
                 "--target-sdk-version",
                 "35",
                 "--version-code",
-                "242",
+                ver_code,
                 "--version-name",
-                "2.4.2",
+                ver_name,
                 res_compiled,
             ],
             check=True,

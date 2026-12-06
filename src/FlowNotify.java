@@ -18,12 +18,12 @@ public class FlowNotify {
     private static final String SAVER_CHANNEL = "flow_saver";
     private static final String WARN_TAG = "flow_temp_warn";
     private static final int WARN_ID = 2021;
-    private static final String WARN_CHANNEL = "flow_alert";
+    private static final String WARN_CHANNEL = "flow_alert_v2";
     private static final String FULL_TAG = "flow_charge_full";
     private static final int FULL_ID = 2023;
     private static final String LIMIT_TAG = "flow_charge_limit";
     private static final int LIMIT_ID = 2024;
-    private static final String CHARGE_ALERT_CHANNEL = "flow_charge_alert";
+    private static final String CHARGE_ALERT_CHANNEL = "flow_charge_alert_v2";
 
     private static void setField(Class<?> cls, Object obj, String name, Object val) throws Exception {
         Field f = cls.getDeclaredField(name);
@@ -46,10 +46,25 @@ public class FlowNotify {
             Class<?> chCls = Class.forName("android.app.NotificationChannel");
             Object ch = chCls.getConstructor(String.class, CharSequence.class, int.class)
                     .newInstance(chId, chName, Integer.valueOf(importance));
+            Class<?> uriCls = Class.forName("android.net.Uri");
+            Class<?> aaCls = Class.forName("android.media.AudioAttributes");
             if (!alert) {
-                Class<?> uriCls = Class.forName("android.net.Uri");
-                Class<?> aaCls = Class.forName("android.media.AudioAttributes");
                 chCls.getMethod("setSound", uriCls, aaCls).invoke(ch, null, null);
+            } else {
+                try {
+                    Class<?> rmCls = Class.forName("android.media.RingtoneManager");
+                    Object soundUri = rmCls.getMethod("getDefaultUri", int.class).invoke(null, Integer.valueOf(2));
+                    Class<?> aaBldCls = Class.forName("android.media.AudioAttributes$Builder");
+                    Object aaBld = aaBldCls.getConstructor().newInstance();
+                    aaBldCls.getMethod("setUsage", int.class).invoke(aaBld, Integer.valueOf(10));
+                    aaBldCls.getMethod("setContentType", int.class).invoke(aaBld, Integer.valueOf(4));
+                    Object aa = aaBldCls.getMethod("build").invoke(aaBld);
+                    chCls.getMethod("setSound", uriCls, aaCls).invoke(ch, soundUri, aa);
+                    chCls.getMethod("setVibrationPattern", long[].class)
+                            .invoke(ch, (Object) new long[]{0L, 220L, 120L, 220L});
+                } catch (Throwable se) {
+                    System.err.println("Channel sound warn: " + se.toString());
+                }
             }
             chCls.getMethod("enableVibration", boolean.class).invoke(ch, Boolean.valueOf(alert));
             chCls.getMethod("enableLights", boolean.class).invoke(ch, Boolean.valueOf(alert));
@@ -61,7 +76,8 @@ public class FlowNotify {
             Method createCh = nm.getClass().getMethod("createNotificationChannels", String.class, sliceCls);
             createCh.invoke(nm, PKG, slice);
             return chId;
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            System.err.println("ensureChannel warn: " + err.toString());
             return "shell_cmd";
         }
     }
@@ -82,9 +98,9 @@ public class FlowNotify {
                 intentCls.getMethod("putExtra", String.class, String.class)
                         .invoke(intent, "flow_tab", extraTab);
             }
-            // FLAG_ACTIVITY_NEW_TASK (0x10000000) | FLAG_ACTIVITY_RESET_TASK_IF_NEEDED (0x00200000)
+            // FLAG_ACTIVITY_NEW_TASK (0x10000000) | FLAG_ACTIVITY_CLEAR_TOP (0x04000000) | FLAG_ACTIVITY_SINGLE_TOP (0x20000000)
             intentCls.getMethod("addFlags", int.class)
-                    .invoke(intent, Integer.valueOf(0x10200000));
+                    .invoke(intent, Integer.valueOf(0x34000000));
 
             Class<?> amCls = Class.forName("android.app.ActivityManager");
             Object am = amCls.getMethod("getService").invoke(null);
@@ -106,7 +122,13 @@ public class FlowNotify {
                             Integer.valueOf(2), PKG, null, null, null,
                             Integer.valueOf(reqCode), intentsArr, resolvedTypes,
                             Integer.valueOf(0x0C000000), null, Integer.valueOf(0));
-                } else if ("getIntentSender".equals(mName) && pt.length == 10
+                }
+            }
+            for (int i = 0; i < methods.length && sender == null; i++) {
+                Method m = methods[i];
+                String mName = m.getName();
+                Class<?>[] pt = m.getParameterTypes();
+                if ("getIntentSender".equals(mName) && pt.length == 10
                         && pt[0] == int.class && pt[1] == String.class) {
                     sender = m.invoke(am,
                             Integer.valueOf(2), PKG, null, null,
@@ -251,10 +273,41 @@ public class FlowNotify {
         return bmp;
     }
 
+    private static Object createWarnBitmap() throws Exception {
+        Object[] st = new Object[3];
+        Object bmp = newIconCanvas(st);
+        Object cv = st[1];
+        Object paint = st[2];
+
+        Class<?> pCls = paint.getClass();
+        Class<?> stCls = Class.forName("android.graphics.Paint$Style");
+        pCls.getMethod("setStyle", stCls).invoke(paint, stCls.getField("STROKE").get(null));
+        pCls.getMethod("setStrokeWidth", float.class).invoke(paint, Float.valueOf(2.0f));
+        Class<?> capCls = Class.forName("android.graphics.Paint$Cap");
+        pCls.getMethod("setStrokeCap", capCls).invoke(paint, capCls.getField("ROUND").get(null));
+        Class<?> joinCls = Class.forName("android.graphics.Paint$Join");
+        pCls.getMethod("setStrokeJoin", joinCls).invoke(paint, joinCls.getField("ROUND").get(null));
+
+        Class<?> pathCls = Class.forName("android.graphics.Path");
+        Object tri = pathCls.getConstructor().newInstance();
+        pathCls.getMethod("moveTo", float.class, float.class).invoke(tri, Float.valueOf(12.0f), Float.valueOf(3.0f));
+        pathCls.getMethod("lineTo", float.class, float.class).invoke(tri, Float.valueOf(21.0f), Float.valueOf(19.5f));
+        pathCls.getMethod("lineTo", float.class, float.class).invoke(tri, Float.valueOf(3.0f), Float.valueOf(19.5f));
+        pathCls.getMethod("close").invoke(tri);
+        cv.getClass().getMethod("drawPath", pathCls, pCls).invoke(cv, tri, paint);
+
+        pCls.getMethod("setStyle", stCls).invoke(paint, stCls.getField("FILL").get(null));
+        Method drawRect = cv.getClass().getMethod("drawRect",
+                float.class, float.class, float.class, float.class, pCls);
+        drawRect.invoke(cv, Float.valueOf(11.0f), Float.valueOf(8.5f), Float.valueOf(13.0f), Float.valueOf(14.0f), paint);
+        drawRect.invoke(cv, Float.valueOf(11.0f), Float.valueOf(15.5f), Float.valueOf(13.0f), Float.valueOf(17.5f), paint);
+        return bmp;
+    }
+
     private static Object buildNotification(String title, String body, String channelId,
                                             Object smallIcon, int legacyIcon,
                                             Object contentIntent, int flags,
-                                            int color, String category) throws Exception {
+                                            int color, String category, boolean alert) throws Exception {
         Class<?> notifCls = Class.forName("android.app.Notification");
         Object n = notifCls.getConstructor().newInstance();
 
@@ -266,6 +319,10 @@ public class FlowNotify {
         setField(notifCls, n, "category", category);
         setField(notifCls, n, "mChannelId", channelId);
         setField(notifCls, n, "mSmallIcon", smallIcon);
+        if (alert) {
+            setField(notifCls, n, "defaults", Integer.valueOf(-1)); // DEFAULT_ALL
+            setField(notifCls, n, "priority", Integer.valueOf(1));  // PRIORITY_HIGH
+        }
         if (contentIntent != null) {
             setField(notifCls, n, "contentIntent", contentIntent);
         }
@@ -286,6 +343,8 @@ public class FlowNotify {
                 .invoke(extras, "android.bigText", body);
         bundleCls.getMethod("putString", String.class, String.class)
                 .invoke(extras, "android.template", "android.app.Notification$BigTextStyle");
+        bundleCls.getMethod("putBoolean", String.class, boolean.class)
+                .invoke(extras, "android.showWhen", Boolean.TRUE);
         return n;
     }
 
@@ -304,6 +363,7 @@ public class FlowNotify {
     }
 
     private static Object makeBitmapByKind(int bmpKind) throws Exception {
+        if (bmpKind == 1) return createWarnBitmap();
         if (bmpKind == 2) return createSaverBitmap();
         if (bmpKind == 3) return createChargeFullBitmap();
         if (bmpKind == 4) return createChargeLimitBitmap();
@@ -314,7 +374,7 @@ public class FlowNotify {
                                       String title, String body,
                                       int iconResId, String iconPkg, int bmpKind,
                                       String clickPkg, String clickCls, String extraTab,
-                                      int flags, int color, String category) throws Exception {
+                                      int flags, int color, String category, boolean alert) throws Exception {
         Object nm = getNotifManager();
         Object contentIntent = createActivityPendingIntent(
                 normalizeArg(clickPkg), normalizeArg(clickCls), id, normalizeArg(extraTab));
@@ -350,7 +410,7 @@ public class FlowNotify {
         }
 
         Object n = buildNotification(title, body, channelId, smallIcon, legacyIcon,
-                contentIntent, flags, color, category);
+                contentIntent, flags, color, category, alert);
         enq.invoke(nm, PKG, PKG, tag, Integer.valueOf(id), n, Integer.valueOf(0));
     }
 
@@ -359,7 +419,7 @@ public class FlowNotify {
         String channelId = ensureChannel(nm, TAG, "Bypass Charging", 3, false);
         // FLAG_ONGOING_EVENT (2) | FLAG_ONLY_ALERT_ONCE (8) | FLAG_NO_CLEAR (32) = 42
         enqueueTagged(TAG, NOTIF_ID, channelId, title, body, 0, null, 0,
-                clickPkg, clickCls, extraTab, 42, 0xFF38BDF8, "status");
+                clickPkg, clickCls, extraTab, 42, 0xFF38BDF8, "status", false);
     }
 
     private static void doSaver(String title, String body, String clickPkg, String clickCls, String extraTab) throws Exception {
@@ -367,7 +427,7 @@ public class FlowNotify {
         String channelId = ensureChannel(nm, SAVER_CHANNEL, "Battery Saver", 3, false);
         // FLAG_ONGOING_EVENT (2) | FLAG_ONLY_ALERT_ONCE (8) | FLAG_NO_CLEAR (32) = 42
         enqueueTagged(SAVER_TAG, SAVER_ID, channelId, title, body, 0, null, 2,
-                clickPkg, clickCls, extraTab, 42, 0xFF34D399, "status");
+                clickPkg, clickCls, extraTab, 42, 0xFF34D399, "status", false);
     }
 
     private static void doWarn(String title, String body, String clickPkg, String clickCls, String extraTab) throws Exception {
@@ -375,29 +435,36 @@ public class FlowNotify {
         String channelId = ensureChannel(nm, WARN_CHANNEL, "Thermal Alerts", 4, true);
         // FLAG_AUTO_CANCEL (16) -> swipeable / dismissible alert
         enqueueTagged(WARN_TAG, WARN_ID, channelId, title, body,
-                resolveFrameworkWarnIcon(), "android", 1, clickPkg, clickCls, extraTab, 16, 0xFFF85149, "alarm");
+                resolveFrameworkWarnIcon(), "android", 1, clickPkg, clickCls, extraTab, 16, 0xFFF85149, "alarm", true);
     }
 
     private static void doChargeFull(String title, String body, String clickPkg, String clickCls, String extraTab) throws Exception {
         Object nm = getNotifManager();
         String channelId = ensureChannel(nm, CHARGE_ALERT_CHANNEL, "Charging Alerts", 4, true);
         enqueueTagged(FULL_TAG, FULL_ID, channelId, title, body,
-                0, null, 3, clickPkg, clickCls, extraTab, 16, 0xFF34D399, "status");
+                0, null, 3, clickPkg, clickCls, extraTab, 16, 0xFF34D399, "reminder", true);
     }
 
     private static void doChargeLimit(String title, String body, String clickPkg, String clickCls, String extraTab) throws Exception {
         Object nm = getNotifManager();
         String channelId = ensureChannel(nm, CHARGE_ALERT_CHANNEL, "Charging Alerts", 4, true);
         enqueueTagged(LIMIT_TAG, LIMIT_ID, channelId, title, body,
-                0, null, 4, clickPkg, clickCls, extraTab, 16, 0xFF38BDF8, "status");
+                0, null, 4, clickPkg, clickCls, extraTab, 16, 0xFF38BDF8, "reminder", true);
     }
 
     private static void cancelExact(String pkg, String tag, int id) throws Exception {
         if (pkg == null || pkg.isEmpty()) pkg = PKG;
         Object nm = getNotifManager();
-        Method cancel = nm.getClass().getMethod("cancelNotificationWithTag",
-                String.class, String.class, String.class, int.class, int.class);
-        cancel.invoke(nm, pkg, pkg, tag, Integer.valueOf(id), Integer.valueOf(0));
+        try {
+            Method cancel5 = nm.getClass().getMethod("cancelNotificationWithTag",
+                    String.class, String.class, String.class, int.class, int.class);
+            cancel5.invoke(nm, pkg, pkg, tag, Integer.valueOf(id), Integer.valueOf(0));
+            return;
+        } catch (NoSuchMethodException ignored) {
+        }
+        Method cancel4 = nm.getClass().getMethod("cancelNotificationWithTag",
+                String.class, String.class, int.class, int.class);
+        cancel4.invoke(nm, pkg, tag, Integer.valueOf(id), Integer.valueOf(0));
     }
 
     private static void cancelTagged(String tag, int id) throws Exception {

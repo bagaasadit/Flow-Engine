@@ -11,6 +11,11 @@ public class BypassTileService extends BaseFlowTileService {
 
     @Override
     protected void renderFromState(Tile tile, JSONObject s) {
+        if (!s.optBoolean("bypass_supported", true)) {
+            tile.setState(Tile.STATE_UNAVAILABLE);
+            setTileSubtitleSafe(tile, "Unsupported");
+            return;
+        }
         boolean active = s.optBoolean("bypass_charging", false);
         boolean usb = s.optBoolean("usb_online", false);
         String cs = s.optString("charge_state", "discharging");

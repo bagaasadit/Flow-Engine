@@ -38,7 +38,7 @@
           <div class="hero-left">
             <div class="hero-badges">
               <span class="pill ok" id="hero-kernel-badge" data-i18n="hero.eco">Flow Ecosystem</span>
-              <span class="pill accent" id="hero-ver-badge">v2.3.0</span>
+              <span class="pill accent" id="hero-ver-badge">v2.5.0</span>
               <span class="pill accent hidden" id="hero-mode-pill">--</span>
             </div>
             <h2 class="hero-kver" id="hero-kver" data-i18n="hero.detecting_kernel">Detecting kernel...</h2>
@@ -421,7 +421,7 @@
                   </div>
                   <div>
                     <div class="range-hdr"><span data-i18n="chg.res_at">Resume below</span><strong class="tnum" id="lbl-lim-res">70%</strong></div>
-                    <input type="range" id="rng-lim-res" min="20" max="95" value="70">
+                    <input type="range" id="rng-lim-res" min="20" max="98" value="70">
                   </div>
                   <button class="secondary-btn" id="btn-full-once" type="button" data-i18n="chg.full_once">Charge to 100% Once</button>
                 </div>
@@ -514,6 +514,7 @@
               <button type="button" class="sort-opt active" data-dsort="mah" data-i18n="sort.usage">Usage (mAh)</button>
               <button type="button" class="sort-opt" data-dsort="rate" data-i18n="sort.rate">Drain Rate (%/h)</button>
               <button type="button" class="sort-opt" data-dsort="time" data-i18n="sort.time">Active Time</button>
+              <button type="button" class="sort-opt" data-dsort="launches" data-i18n="sort.launches">Launches</button>
               <button type="button" class="sort-opt" data-dsort="net" data-i18n="sort.network">Network</button>
             </div>
           </div>
@@ -1005,7 +1006,8 @@
       <div class="sheet-sec">
         <div class="sheet-lbl" data-i18n="set.theme">Theme</div>
         <div class="seg-group" id="theme-seg">
-          <button type="button" class="active" data-th="dark" data-i18n="set.dark">Dark</button>
+          <button type="button" class="active" data-th="auto" data-i18n="theme.auto">Auto</button>
+          <button type="button" data-th="dark" data-i18n="set.dark">Dark</button>
           <button type="button" data-th="light" data-i18n="set.light">Light</button>
         </div>
       </div>
@@ -1024,7 +1026,7 @@
           <div class="about-kv"><small data-i18n="ab.android">ANDROID</small><strong id="ab-android">--</strong></div>
           <div class="about-kv"><small data-i18n="ab.kernel">KERNEL</small><strong id="ab-kernel">--</strong></div>
           <div class="about-kv"><small data-i18n="ab.bypass_hw">BYPASS HW</small><strong id="ab-bypass">--</strong></div>
-          <div class="about-kv"><small data-i18n="ab.ver">VERSION</small><strong id="ab-ver">v2.3.0</strong></div>
+          <div class="about-kv"><small data-i18n="ab.ver">VERSION</small><strong id="ab-ver">v2.5.0</strong></div>
           <div class="about-kv"><small data-i18n="ab.daemon">DAEMON</small><strong id="ab-daemon">--</strong></div>
           <div class="about-kv"><small data-i18n="ab.transport">TRANSPORT</small><strong id="ab-root">--</strong></div>
           <div class="about-kv"><small data-i18n="ab.ota">OTA SOURCE</small><strong id="ab-ota" data-i18n="ab.ota_val">GitHub Releases</strong></div>
@@ -1062,16 +1064,28 @@
         <button class="icon-btn" id="btn-close-app" type="button" data-i18n-title="common.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
       <div class="sheet-sec tnum">
-        <div class="sheet-lbl" data-i18n="apps.detail_drain">ESTIMATED BATTERY DRAIN</div>
+        <div class="sheet-lbl" data-i18n="ad.drain">DRAIN</div>
         <div style="font-size:24px;font-weight:800;color:var(--ok)" id="am-mah">-- mAh</div>
-        <div class="card-sub" id="am-rate">--% • -- %/h</div>
+        <div class="card-sub"><span data-i18n="ad.pct">Total Drain</span>: <strong id="am-pct">--%</strong> • <span id="am-rate">-- %/h</span></div>
       </div>
       <div class="sheet-sec tnum">
+        <div class="sheet-lbl" data-i18n="ad.sec_usage">Usage</div>
         <div class="about-grid">
-          <div class="about-kv"><small data-i18n="apps.ov_fg">FOREGROUND</small><strong id="am-fg">--</strong></div>
-          <div class="about-kv"><small data-i18n="apps.ov_bg">BACKGROUND</small><strong id="am-bg">--</strong></div>
-          <div class="about-kv"><small data-i18n="apps.ov_cpu">CPU TIME</small><strong id="am-cpu">--</strong></div>
-          <div class="about-kv"><small data-i18n="apps.ov_net">NETWORK</small><strong id="am-net">--</strong></div>
+          <div class="about-kv"><small data-i18n="ad.fg">Foreground (Active)</small><strong id="am-fg">--</strong></div>
+          <div class="about-kv"><small data-i18n="ad.launches">Launches</small><strong id="am-launches">--</strong></div>
+          <div class="about-kv"><small data-i18n="ad.bg">Background + Service</small><strong id="am-bg">--</strong></div>
+          <div class="about-kv"><small data-i18n="ad.fgs">Foreground Service</small><strong id="am-fgs">--</strong></div>
+          <div class="about-kv"><small data-i18n="ad.cpu">CPU Time</small><strong id="am-cpu">--</strong></div>
+          <div class="about-kv"><small data-i18n="ad.uid">UID</small><strong id="am-uid">--</strong></div>
+        </div>
+      </div>
+      <div class="sheet-sec tnum">
+        <div class="sheet-lbl" data-i18n="ad.sec_net">Network</div>
+        <div class="about-grid">
+          <div class="about-kv"><small data-i18n="ad.wifi">Wi-Fi</small><strong id="am-wifi">--</strong></div>
+          <div class="about-kv"><small data-i18n="ad.mob">Mobile Data</small><strong id="am-mob">--</strong></div>
+          <div class="about-kv"><small data-i18n="ad.data">Total Data</small><strong id="am-data">--</strong></div>
+          <div class="about-kv"><small data-i18n="ad.share">Share of Traffic</small><strong id="am-share">--</strong></div>
         </div>
       </div>
     </div>
