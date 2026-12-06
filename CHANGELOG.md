@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.4.2
+- **Tweaks (`Animation Scale`):** Added **`0.25x`** quick preset pill (`1.0x | 0.75x | 0.5x | 0.25x | Off`) and a fine-grained **custom Animation Scale slider (`0.00x – 1.50x`, step `0.05`)** supporting values like `0.20x` across `window_animation_scale`, `transition_animation_scale`, and `animator_duration_scale` with reboot persistence.
+- **Backend (`flow_ctl.sh`):** Added POSIX/`mksh`-safe `norm_anim_scale()` validation (`0.00`–`1.50`, max 2 decimal places) in `set_conf` and config import.
+
 ## v2.4.1
 - **Fix (WebUI Guard / Analyze / Cleaner):** Replace missing `makeAppIconHtml` references with `renderAppAvatarHtml` so Firewall (apps), App Control, Analyze > Apps, and Smart Cleaner lists render immediately.
 - **Fix (WebUI Layout):** Fix `.subtab-bar` column sizing so all 4 System tabs (`Hibernator | Doze | Tweaks | Guard`) sit cleanly on a single row; fix `.cx-an-row > :not(.cx-an-bar)` z-index stacking in Analyze > Main Storage and display `%` size share per item.

@@ -580,6 +580,44 @@ apply_touch_overlay() {
     echo "false"
 }
 
+# Validate & normalize animation scale in [0.00, 1.50] (max 2 decimal places).
+# Prints canonical string (e.g. 0.0, 0.2, 0.25, 0.5, 0.75, 1.0, 1.5) and returns 0 if valid.
+norm_anim_scale() {
+    _in="$1"
+    case "$_in" in
+        [0-9]|[0-9].[0-9]|[0-9].[0-9][0-9]) ;;
+        *) return 1 ;;
+    esac
+    case "$_in" in
+        *.*)
+            _ip="${_in%%.*}"
+            _fp="${_in#*.}"
+            [ "${#_fp}" -eq 1 ] && _fp="${_fp}0"
+            ;;
+        *)
+            _ip="$_in"
+            _fp="00"
+            ;;
+    esac
+    # Strip leading zero so mksh does not treat 08/09 as octal.
+    _fp_n="${_fp#0}"
+    [ -z "$_fp_n" ] && _fp_n=0
+    _cent=$(( _ip * 100 + _fp_n ))
+    if [ "$_cent" -lt 0 ] || [ "$_cent" -gt 150 ]; then return 1; fi
+    _oi=$(( _cent / 100 ))
+    _of=$(( _cent % 100 ))
+    if [ "$_of" -eq 0 ]; then
+        printf '%d.0' "$_oi"
+    elif [ $(( _of % 10 )) -eq 0 ]; then
+        printf '%d.%d' "$_oi" $(( _of / 10 ))
+    elif [ "$_of" -lt 10 ]; then
+        printf '%d.0%d' "$_oi" "$_of"
+    else
+        printf '%d.%d' "$_oi" "$_of"
+    fi
+    return 0
+}
+
 apply_rom_key() {
     k="$1"
     v="$2"
@@ -991,7 +1029,7 @@ cmd_status() {
     cat <<EOF
 {
   "ok": true,
-  "version": "v2.4.1",
+  "version": "v2.4.2",
   "daemon_pid": $dpid,
   "device": "$(json_esc "$DEVICE_NAME")",
   "sdk_int": ${SDK_INT:-0},
@@ -1526,7 +1564,10 @@ cmd_set_conf() {
             case "$val" in lite|balanced_plus|competitive) valid=1 ;; esac
             ;;
         anim_scale)
-            case "$val" in 1.0|0.75|0.5|0.0) valid=1 ;; esac
+            if _an="$(norm_anim_scale "$val")"; then
+                val="$_an"
+                valid=1
+            fi
             ;;
         scroll_mode)
             case "$val" in stock|long_glide|smooth|silky|snappy) valid=1 ;; esac
@@ -2975,7 +3016,7 @@ cmd_export_config() {
     cat <<EOF > "$out.tmp"
 {
   "flow_engine_backup": true,
-  "version": "v2.4.1",
+  "version": "v2.4.2",
   "exported_at": $now_ts,
   "config": $cfg_json,
   "gamelist": $glist_json,
@@ -3118,7 +3159,10 @@ cmd_import_config() {
                             [ "$v" = "max" ] && v="competitive"
                             case "$v" in lite|balanced_plus|competitive) ok=1 ;; esac ;;
                         anim_scale)
-                            case "$v" in 1.0|0.75|0.5|0.0) ok=1 ;; esac ;;
+                            if _an="$(norm_anim_scale "$v")"; then
+                                v="$_an"
+                                ok=1
+                            fi ;;
                         scroll_mode)
                             case "$v" in stock|long_glide|smooth|silky|snappy) ok=1 ;; esac ;;
                         touch_slop_mode)

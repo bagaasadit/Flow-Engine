@@ -6,13 +6,13 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ## Download & OTA Support
 
-* **Latest Release (`v2.4.1`):** [`Flow-Engine-v2.4.1.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.4.1/Flow-Engine-v2.4.1.zip) (`449,657 bytes`)
-  * **SHA-256:** `e38202e0a9c5f643d783f4e86c075859e65b600da0305eda56dc471207b46204`
+* **Latest Release (`v2.4.2`):** [`Flow-Engine-v2.4.2.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.4.2/Flow-Engine-v2.4.2.zip) (`451,152 bytes`)
+  * **SHA-256:** `910154bdea3dceab96d6f9270b617a9c5400bcb61538d1bf4c9501e141eda611`
 * **OTA Auto-Update:** Built into `module.prop` via `update.json` for direct updates inside Magisk / KernelSU / BakaSU / APatch.
 
 ---
 
-## Core Architecture & Features (`v2.4.1`)
+## Core Architecture & Features (`v2.4.2`)
 
 1. **Zero-Root Companion App & 5 Quick Settings Tiles**
    * Automatically installs `com.flow.monitor.ui` without touching `/system` partitions.
@@ -32,14 +32,14 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
    * **Per-App Firewall:** Blocks Wi-Fi and Cellular (`iptables` / `ip6tables` `flow_fw` chain) per package without occupying Android's VPN slot.
    * **App Control:** Toggle `BOOT_COMPLETED` receivers, manage `AppOps` (`RUN_ANY_IN_BACKGROUND`, `READ_CLIPBOARD`, `LOCATION`, `WAKE_LOCK`), and safely freeze/disable bloatware with core system package protection.
 5. **Performance, Display & AOSP Physics**
-   * Game Booster (per-app profiles & resolution downscale), Flow Hibernator & Doze Whitelist, Kernel tuning (`FKM` / GPU / I/O / TCP) that leaves Flow kernel defaults untouched unless set to Custom, calibrated KCAL presets, and AOSP Scroll/Touch RRO overlays.
+   * Game Booster (per-app profiles & resolution downscale), Flow Hibernator & Doze Whitelist, Kernel tuning (`FKM` / GPU / I/O / TCP) that leaves Flow kernel defaults untouched unless set to Custom, calibrated KCAL presets, custom Animation Scale (`1.0x | 0.75x | 0.5x | 0.25x | Off` + `0.00x – 1.50x` slider), and AOSP Scroll/Touch RRO overlays.
    * Bilingual **English / Bahasa Indonesia** UI, **Dark / Light** Material You themes, and full JSON config backup/restore.
 
 ---
 
 ## Installation & Uninstallation
 
-1. Download [`Flow-Engine-v2.4.1.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.4.1/Flow-Engine-v2.4.1.zip).
+1. Download [`Flow-Engine-v2.4.2.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.4.2/Flow-Engine-v2.4.2.zip).
 2. Flash in **Magisk**, **KernelSU**, **BakaSU**, or **APatch** and **Reboot** once.
 3. Open the **Flow Engine** app from your launcher (or via your root manager WebUI).
 4. **Clean Uninstall:** Removing the module cleanly restores charging nodes, unmounts `/system/etc/hosts`, deletes `flow_fw` `iptables`/`ip6tables` chains, resets ROM settings/overlays, and removes the Companion App on reboot.

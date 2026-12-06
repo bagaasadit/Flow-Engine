@@ -151,6 +151,30 @@
     });
   }
 
+  function normAnimScale(v) {
+    const n = Number.parseFloat(v);
+    if (!Number.isFinite(n)) return "1.0";
+    const cent = Math.min(150, Math.max(0, Math.round(n * 100)));
+    const oi = Math.floor(cent / 100);
+    const of = cent % 100;
+    if (of === 0) return `${oi}.0`;
+    if (of % 10 === 0) return `${oi}.${of / 10}`;
+    return `${oi}.${String(of).padStart(2, "0")}`;
+  }
+
+  function fmtAnimLabel(normStr) {
+    return normStr === "0.0" ? t("sys.anim_off") : `${Number(normStr).toFixed(2)}x`;
+  }
+
+  function syncAnimUi(rawVal) {
+    const norm = normAnimScale(rawVal);
+    const cent = Math.round(Number(norm) * 100);
+    setActiveSeg("anim-seg", "data-an", norm);
+    const rng = $("rng-anim");
+    if (rng) rng.value = String(cent);
+    setText("lbl-anim", fmtAnimLabel(norm));
+  }
+
   function setCollapse(id, open) {
     const el = $(id);
     if (el) el.classList.toggle("open", !!open);
@@ -1118,14 +1142,14 @@
       }
     }
 
-    setText("hero-ver-badge", d.version || "v2.4.1");
+    setText("hero-ver-badge", d.version || "v2.4.2");
     setText("hero-kver", d.kernel_version || "--");
 
     // About & Settings Sheet info
     setText("ab-device", d.device || "--");
     setText("ab-android", `SDK ${d.sdk_int || "--"}`);
     setText("ab-kernel", d.kernel_version || "--");
-    setText("ab-ver", d.version || "v2.4.1");
+    setText("ab-ver", d.version || "v2.4.2");
 
     // Capabilities UI visibility
     if ($("card-chg-speed")) $("card-chg-speed").classList.toggle("hidden", caps.cur_limit_supported === false);
@@ -1221,7 +1245,9 @@
     setActiveSeg("hib-delay-seg", "data-hd", cfg.hibernator_delay_min || 3);
     setActiveSeg("scroll-seg", "data-sc", rom.scroll_live || cfg.scroll_mode || "stock");
     setActiveSeg("touch-seg", "data-tc", rom.touch_live || cfg.touch_slop_mode || "stock");
-    setActiveSeg("anim-seg", "data-an", cfg.anim_scale || "1.0");
+    if (!isInteracting) {
+      syncAnimUi(cfg.anim_scale ?? "1.0");
+    }
     setActiveSeg("cln-days-seg", "data-cdays", cfg.clean_sched_days ?? 7);
 
     // Kernel Tuning dropdowns
@@ -3851,10 +3877,31 @@
       if (r && r.ok) showToast(`${t("seg.touch")}: ${v}`);
     });
     bindSeg("anim-seg", "data-an", async (v) => {
-      if (lastStateData?.config) lastStateData.config.anim_scale = v;
-      const r = await saveConf("anim_scale", v);
-      if (r && r.ok) showToast(`${t("seg.anim")}: ${v}x`);
+      const norm = normAnimScale(v);
+      syncAnimUi(norm);
+      if (lastStateData?.config) lastStateData.config.anim_scale = norm;
+      const r = await saveConf("anim_scale", norm);
+      if (r && r.ok) showToast(`${t("seg.anim")}: ${fmtAnimLabel(norm)}`);
     });
+    const rngAnim = $("rng-anim");
+    if (rngAnim) {
+      rngAnim.addEventListener("pointerdown", () => { isInteracting = true; });
+      rngAnim.addEventListener("pointerup", () => { isInteracting = false; });
+      rngAnim.addEventListener("pointercancel", () => { isInteracting = false; });
+      rngAnim.addEventListener("input", () => {
+        const norm = normAnimScale(Number(rngAnim.value) / 100);
+        setActiveSeg("anim-seg", "data-an", norm);
+        setText("lbl-anim", fmtAnimLabel(norm));
+      });
+      rngAnim.addEventListener("change", async () => {
+        isInteracting = false;
+        const norm = normAnimScale(Number(rngAnim.value) / 100);
+        syncAnimUi(norm);
+        if (lastStateData?.config) lastStateData.config.anim_scale = norm;
+        const r = await saveConf("anim_scale", norm);
+        if (r && r.ok) showToast(`${t("seg.anim")}: ${fmtAnimLabel(norm)}`);
+      });
+    }
 
     // Actions
     $("btn-full-once")?.addEventListener("click", async () => {
@@ -4136,7 +4183,7 @@
     });
     $("btn-copy-diag")?.addEventListener("click", async () => {
       const payload = JSON.stringify({
-        version: lastStateData?.version || "v2.4.1",
+        version: lastStateData?.version || "v2.4.2",
         device: lastStateData?.device,
         sdk: lastStateData?.sdk_int,
         kernel: lastStateData?.kernel_version,

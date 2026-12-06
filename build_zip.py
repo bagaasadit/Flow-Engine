@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile, verify, and package Flow-Engine-v2.4.1.zip for Magisk / KernelSU / BakaSU / APatch."""
+"""Compile, verify, and package Flow-Engine-v2.4.2.zip for Magisk / KernelSU / BakaSU / APatch."""
 
 import os
 import shutil
@@ -10,8 +10,8 @@ import time
 import zipfile
 
 ROOT = "/data/data/com.termux/files/home/Flow-Engine"
-OUT_ZIP = os.path.join(ROOT, "Flow-Engine-v2.4.1.zip")
-DL_ZIP = "/storage/emulated/0/Download/Flow-Engine-v2.4.1.zip"
+OUT_ZIP = os.path.join(ROOT, "Flow-Engine-v2.4.2.zip")
+DL_ZIP = "/storage/emulated/0/Download/Flow-Engine-v2.4.2.zip"
 
 EXEC_FILES = {
     "bin/flow_engined",
@@ -116,7 +116,7 @@ def main():
         if rel.endswith(".sh"):
             subprocess.run(["sh", "-n", full], check=True)
 
-    print("[5/6] Packaging Flow-Engine-v2.4.1.zip...")
+    print("[5/6] Packaging Flow-Engine-v2.4.2.zip...")
     meta_dir = os.path.join(ROOT, "META-INF", "com", "google", "android")
     os.makedirs(meta_dir, exist_ok=True)
     ub_path = os.path.join(meta_dir, "update-binary")

@@ -828,13 +828,21 @@
           </div>
 
           <div class="setting-block setting-col">
-            <div class="setting-name" data-i18n="twk.anim">Animation Scale</div>
+            <div class="range-hdr">
+              <span class="setting-name" data-i18n="twk.anim">Animation Scale</span>
+              <strong class="tnum" id="lbl-anim">1.00x</strong>
+            </div>
             <div class="seg-group" id="anim-seg">
               <button type="button" data-an="1.0">1.0x</button>
               <button type="button" data-an="0.75">0.75x</button>
               <button type="button" data-an="0.5">0.5x</button>
+              <button type="button" data-an="0.25">0.25x</button>
               <button type="button" data-an="0.0" data-i18n="sys.anim_off">Off</button>
             </div>
+            <div class="range-hdr" style="margin-top:2px;">
+              <span class="setting-hint" data-i18n="twk.anim_custom">Custom (0.00x – 1.50x, step 0.05)</span>
+            </div>
+            <input type="range" id="rng-anim" min="0" max="150" step="5" value="100">
           </div>
 
           <div class="setting-block">

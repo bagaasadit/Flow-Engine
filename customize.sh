@@ -5,7 +5,7 @@ POSTFSDATA=true
 LATESTARTSERVICE=true
 
 ui_print "*****************************************"
-ui_print " Flow Engine v2.4.1 — Native & Universal "
+ui_print " Flow Engine v2.4.2 — Native & Universal "
 ui_print "*****************************************"
 
 # Architecture check (arm64-v8a / aarch64 binary)

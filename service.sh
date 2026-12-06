@@ -39,7 +39,7 @@ APK_SRC="$MODDIR/app/FlowEngine.apk"
 if [ -f "$APK_SRC" ]; then
     (
         COMP_PKG="com.flow.monitor.ui"
-        TARGET_VC=241
+        TARGET_VC=242
         _w=0
         while [ "$_w" -lt 15 ] && ! pm path android >/dev/null 2>&1; do
             sleep 1
