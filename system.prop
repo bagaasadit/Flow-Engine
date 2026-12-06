@@ -1,0 +1,4 @@
+# Flow Engine — Runtime Properties Policy
+# LMKD, USAP, and Flow-X specific properties are applied conditionally
+# in post-fs-data.sh ONLY on miatoll / Flow-Kernel devices so non-miatoll
+# devices retain their ROM's stock memory and scheduler configuration.

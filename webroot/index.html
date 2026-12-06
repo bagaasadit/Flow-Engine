@@ -1,0 +1,1436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Flow Engine</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Clean Topbar: Title+Status Left, Refresh & Settings Right -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-title">Flow Engine</div>
+          <div class="brand-sub"><span class="live-dot"></span><span id="top-subtitle" class="tnum" data-i18n="topbar.sub_loading">Flow Ecosystem • Loading...</span></div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button class="icon-btn" id="btn-refresh" type="button" data-i18n-title="topbar.refresh_title" aria-label="Refresh" title="Refresh">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        </button>
+        <button class="icon-btn" id="btn-settings" type="button" data-i18n-title="set.title" aria-label="Settings" title="Settings &amp; About">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.44 1.07H21a2 2 0 0 1 0 4h-.09c-.65.07-1.18.47-1.51 1.03Z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="content">
+    <!-- TAB 1: OVERVIEW -->
+    <section class="tab-page active" id="page-home">
+      <div class="hero-card">
+        <div class="hero-top">
+          <div class="hero-left">
+            <div class="hero-badges">
+              <span class="pill ok" id="hero-kernel-badge" data-i18n="hero.eco">Flow Ecosystem</span>
+              <span class="pill accent" id="hero-ver-badge">v2.3.0</span>
+              <span class="pill accent hidden" id="hero-mode-pill">--</span>
+            </div>
+            <h2 class="hero-kver" id="hero-kver" data-i18n="hero.detecting_kernel">Detecting kernel...</h2>
+            <p class="hero-desc" id="hero-daemon-desc" data-i18n="hero.connecting_daemon">Connecting to Flow daemon...</p>
+          </div>
+          <div class="hero-soc">
+            <div class="hero-soc-val tnum" id="hero-soc-val">--%</div>
+            <div class="hero-soc-state" id="hero-soc-state">--</div>
+            <div class="hero-soc-eta tnum hidden" id="hero-soc-eta"></div>
+          </div>
+        </div>
+
+        <!-- Above-the-Fold Live 1s Power + 3-Sensor Thermal Strip -->
+        <div class="hero-live-strip">
+          <div class="live-pwr-row">
+            <span class="live-pwr-main tnum" id="hero-live-ma">-- mA</span>
+            <span class="live-pwr-sub tnum" id="hero-live-sub">-- W • -- mV</span>
+          </div>
+          <div class="thermal-strip">
+            <div class="therm-chip">
+              <div class="therm-top"><span class="t-dot" id="dot-batt"></span><span data-i18n="therm.batt">Battery</span></div>
+              <div class="therm-val tnum" id="val-temp-batt">--°C</div>
+            </div>
+            <div class="therm-chip">
+              <div class="therm-top"><span class="t-dot" id="dot-cpu"></span><span data-i18n="therm.cpu">CPU</span></div>
+              <div class="therm-val tnum" id="val-temp-cpu">--°C</div>
+            </div>
+            <div class="therm-chip">
+              <div class="therm-top"><span class="t-dot" id="dot-skin"></span><span data-i18n="therm.skin">Skin</span></div>
+              <div class="therm-val tnum" id="val-temp-skin">--°C</div>
+            </div>
+          </div>
+        </div>
+
+        <button class="checks-trigger" id="btn-checks" type="button">
+          <span data-i18n="checks.title">Ecosystem Integrity Checks</span>
+          <span class="checks-right">
+            <span class="checks-badge tnum" id="checks-summary">--</span>
+            <svg class="chev" id="checks-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </span>
+        </button>
+        <div class="health-grid hidden" id="checks-grid"></div>
+      </div>
+
+      <!-- 2x2 Quick Bento Tiles (Icon = Instant Toggle, Card Body = Navigate) -->
+      <div class="bento-grid">
+        <div class="bento-tile tile-hib" id="tile-hib" role="button" tabindex="0">
+          <div class="bento-top">
+            <button class="bento-ico-btn" id="btn-toggle-hib" type="button" data-i18n-title="hib.title" aria-label="Toggle Hibernator" title="Flow Hibernator">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            </button>
+            <span class="state-badge" id="badge-hib" data-i18n="tile.off">Off</span>
+          </div>
+          <div class="bento-body-meta">
+            <div class="bento-title-row">
+              <span class="bento-title" data-i18n="hib.title">Flow Hibernator</span>
+              <svg class="tile-chev-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+            <div class="bento-sub" id="sub-hib">--</div>
+          </div>
+        </div>
+
+        <div class="bento-tile tile-bypass" id="tile-bypass" role="button" tabindex="0">
+          <div class="bento-top">
+            <button class="bento-ico-btn" id="btn-toggle-bypass" type="button" data-i18n-title="bypass.title" aria-label="Toggle Bypass Charging" title="Bypass Charging">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+            </button>
+            <div class="bento-badges">
+              <button class="info-badge" id="btn-bypass-info" type="button" data-i18n-title="bypass.how_title" aria-label="Bypass Details" title="How it works">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+              </button>
+              <span class="state-badge" id="badge-bypass" data-i18n="tile.off">Off</span>
+            </div>
+          </div>
+          <div class="bento-body-meta">
+            <div class="bento-title-row">
+              <span class="bento-title" data-i18n="bypass.title">Bypass Charging</span>
+              <svg class="tile-chev-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+            <div class="bento-sub" id="sub-bypass">--</div>
+          </div>
+        </div>
+
+        <div class="bento-tile tile-saver" id="tile-saver" role="button" tabindex="0">
+          <div class="bento-top">
+            <button class="bento-ico-btn" id="btn-toggle-saver" type="button" data-i18n-title="saver.title" aria-label="Toggle Battery Saver" title="Battery Saver">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="17" rx="2.5"/><path d="M10 2h4"/><path d="M12 10v5"/><path d="M9.5 12.5h5"/></svg>
+            </button>
+            <span class="state-badge" id="badge-saver" data-i18n="tile.off">Off</span>
+          </div>
+          <div class="bento-body-meta">
+            <div class="bento-title-row">
+              <span class="bento-title" data-i18n="saver.title">Battery Saver</span>
+              <svg class="tile-chev-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+            <div class="bento-sub" id="sub-saver">--</div>
+          </div>
+        </div>
+
+        <div class="bento-tile tile-game" id="tile-game" role="button" tabindex="0">
+          <div class="bento-top">
+            <button class="bento-ico-btn" id="btn-toggle-game" type="button" data-i18n-title="gb.title" aria-label="Toggle Game Booster" title="Game Booster">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/><rect x="2" y="6" width="20" height="12" rx="5"/></svg>
+            </button>
+            <span class="state-badge" id="badge-game" data-i18n="tile.off">Off</span>
+          </div>
+          <div class="bento-body-meta">
+            <div class="bento-title-row">
+              <span class="bento-title" data-i18n="gb.title">Game Booster</span>
+              <svg class="tile-chev-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+            <div class="bento-sub" id="sub-game">--</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Compact Clickable Memory & Storage Strip -->
+      <div class="sys-strip">
+        <div class="stat-card clickable" id="card-ov-ram" role="button" tabindex="0">
+          <div class="stat-top"><span data-i18n="stat.ram">Memory</span><span class="stat-top-r tnum"><span id="ram-pct">--%</span> <svg class="tile-chev-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></span></div>
+          <div class="stat-val tnum" id="ram-val">-- MB</div>
+          <div class="stat-sub tnum" id="ram-sub">zRAM --</div>
+          <div class="stat-bar"><div class="stat-bar-fill" id="ram-bar" style="width:0%"></div></div>
+        </div>
+        <div class="stat-card clickable" id="card-ov-storage" role="button" tabindex="0">
+          <div class="stat-top"><span data-i18n="stat.stor">Storage</span><span class="stat-top-r tnum"><span id="ov-stor-pct">--%</span> <svg class="tile-chev-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></span></div>
+          <div class="stat-val tnum" id="ov-stor-free">-- GB</div>
+          <div class="stat-sub tnum" id="ov-stor-sub">-- / -- GB</div>
+          <div class="stat-bar"><div class="stat-bar-fill ok" id="ov-stor-bar" style="width:0%"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: POWER -->
+    <section class="tab-page" id="page-power">
+      <div class="subtab-bar" id="power-subtabs">
+        <button type="button" class="active" data-sub="pwr-live" data-i18n="pwr.sub_live">Live</button>
+        <button type="button" data-sub="pwr-charge" data-i18n="pwr.sub_chg">Charging</button>
+        <button type="button" data-sub="pwr-drain" data-i18n="pwr.sub_drain">Drain &amp; Health</button>
+      </div>
+
+      <!-- Power Sub 1: Live Telemetry, Cycle Stats, Battery Saver & Auto-Sleep -->
+      <div class="sub-page active" id="pwr-live">
+        <div class="card">
+          <div class="seg-group ok" id="tel-mode-seg">
+            <button type="button" data-telmode="chg" data-i18n="tel.charging">Charging</button>
+            <button type="button" class="active" data-telmode="dis" data-i18n="tel.discharging">Discharging</button>
+          </div>
+          <div class="tel-hdr">
+            <div>
+              <div class="tel-ma tnum" id="tel-ma">-- mA</div>
+              <div class="tel-sub tnum" id="tel-sub">-- W • -- mV</div>
+            </div>
+            <div class="tel-pills-col">
+              <span class="pill accent tnum" id="tel-eta-pill">--</span>
+              <span class="tel-sub" id="tel-usb-lbl">--</span>
+              <span class="tel-sub tnum" id="tel-range-pill" style="font-size:10px"></span>
+            </div>
+          </div>
+          <div class="tel-temp-row">
+            <div class="tel-temp-box"><span data-i18n="therm.batt">Batt</span><strong class="tnum" id="tel-tbatt">--°C</strong></div>
+            <div class="tel-temp-box"><span data-i18n="therm.cpu">CPU</span><strong class="tnum" id="tel-tcpu">--°C</strong></div>
+            <div class="tel-temp-box"><span data-i18n="therm.skin">Skin</span><strong class="tnum" id="tel-tskin">--°C</strong></div>
+          </div>
+          <div class="tel-chart-wrap"><canvas id="tel-chart"></canvas></div>
+          <div class="tel-legend" id="tel-legend">
+            <button type="button" class="tel-leg-btn" data-series="ma"><span class="leg-dot leg-cur"></span><span data-i18n="tel.leg_ma">Current (mA)</span></button>
+            <button type="button" class="tel-leg-btn" data-series="w"><span class="leg-dot leg-pwr"></span><span data-i18n="tel.leg_w">Power (W)</span></button>
+            <button type="button" class="tel-leg-btn" data-series="t"><span class="leg-dot leg-tmp"></span><span data-i18n="tel.leg_t">Temp (°C)</span></button>
+          </div>
+          <div class="seg-group ok" id="tel-win-seg">
+            <button type="button" data-win="60">1m</button>
+            <button type="button" class="active" data-win="600">10m</button>
+            <button type="button" data-win="3600">1h</button>
+            <button type="button" data-win="21600">6h</button>
+          </div>
+          <div class="tel-stats-grid tnum" id="tel-stats-grid">
+            <div class="tel-stat-row tel-stat-hdr"><span data-i18n="tel.col_metric">Metric</span><span class="val" data-i18n="tel.col_avg">Avg</span><span class="val" data-i18n="tel.col_min">Min</span><span class="val" data-i18n="tel.col_max">Max</span></div>
+            <div class="tel-stat-row"><span class="lbl" data-i18n="tel.row_cur">Current</span><span class="val" id="st-ma-avg">--</span><span class="val" id="st-ma-min">--</span><span class="val" id="st-ma-max">--</span></div>
+            <div class="tel-stat-row"><span class="lbl" data-i18n="tel.row_pwr">Power</span><span class="val" id="st-w-avg">--</span><span class="val" id="st-w-min">--</span><span class="val" id="st-w-max">--</span></div>
+            <div class="tel-stat-row"><span class="lbl" data-i18n="tel.row_batt">Batt °C</span><span class="val" id="st-t-avg">--</span><span class="val" id="st-t-min">--</span><span class="val" id="st-t-max">--</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title" data-i18n="cyc.title">Current Cycle Stats</h3>
+              <div class="card-sub" id="cyc-sub" data-i18n="cyc.sub">Since 100% unplug</div>
+            </div>
+          </div>
+          <div class="kv-grid tnum">
+            <div class="kv-item"><div class="kv-top"><span data-i18n="cyc.sot">Screen On</span><span class="kv-rate" id="cyc-sot-rate">--</span></div><strong id="cyc-sot">--</strong></div>
+            <div class="kv-item"><div class="kv-top"><span data-i18n="cyc.off">Screen Off</span><span class="kv-rate" id="cyc-off-rate">--</span></div><strong id="cyc-off">--</strong></div>
+            <div class="kv-item"><div class="kv-top"><span data-i18n="cyc.sleep">Deep Sleep</span><span class="kv-rate" id="cyc-sleep-rate">--</span></div><strong id="cyc-sleep">--</strong></div>
+            <div class="kv-item"><div class="kv-top"><span data-i18n="cyc.avg_on">Active Avg</span></div><strong id="cyc-sotma">--</strong></div>
+            <div class="kv-item"><div class="kv-top"><span data-i18n="cyc.avg_off">Idle Avg</span></div><strong id="cyc-offma">--</strong></div>
+            <div class="kv-item"><div class="kv-top"><span data-i18n="cyc.peak">Peak Temp</span></div><strong id="cyc-peak">--</strong></div>
+          </div>
+        </div>
+
+        <!-- Battery Saver Card -->
+        <div class="card" id="card-saver">
+          <div class="card-head" style="margin-bottom:4px">
+            <div class="setting-info">
+              <div style="display:flex;align-items:center;gap:6px">
+                <h3 class="card-title" data-i18n="saver.title">Battery Saver</h3>
+                <span class="pill ok hidden" id="saver-status-pill">--</span>
+              </div>
+              <div class="card-sub" data-i18n="saver.hint">Caps peak clocks and pauses idle background scans</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="chk-saver"><span class="slider"></span></label>
+          </div>
+          <div class="collapse-wrap" id="col-saver">
+            <div class="collapse-inner">
+              <div class="collapse-box">
+                <div class="seg-group" id="saver-lvl-seg">
+                  <button type="button" class="active" data-slvl="daily" data-i18n="saver.daily">Daily</button>
+                  <button type="button" data-slvl="extreme" data-i18n="saver.extreme">Extreme</button>
+                </div>
+                <div class="mode-desc" id="saver-desc" data-i18n="saver.desc_daily"></div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-name" data-i18n="saver.doze">Aggressive Doze</div>
+                    <div class="setting-hint" data-i18n="saver.doze_h">Force Deep Doze 3m after screen off</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chk-agg-doze"><span class="slider"></span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="setting-block" style="margin-top:8px">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="saver.auto">Auto-Enable at Low %</div>
+                <div class="setting-hint" data-i18n="saver.auto_h">Turns Saver on automatically below threshold</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-auto-saver"><span class="slider"></span></label>
+            </div>
+            <div class="collapse-wrap" id="col-auto-saver">
+              <div class="collapse-inner">
+                <div class="collapse-box">
+                  <div class="range-hdr"><span data-i18n="saver.thresh">Trigger Threshold</span><strong class="tnum" id="lbl-saver-pct">20%</strong></div>
+                  <input type="range" id="rng-saver-pct" min="10" max="40" value="20">
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Scheduled Auto-Sleep -->
+        <div class="card">
+          <div class="card-head" style="margin-bottom:4px">
+            <div class="setting-info">
+              <div style="display:flex;align-items:center;gap:6px">
+                <h3 class="card-title" data-i18n="sleep.title">Scheduled Auto-Sleep</h3>
+                <span class="pill violet hidden" id="sleep-status-pill">--</span>
+              </div>
+              <div class="card-sub" data-i18n="sleep.hint">Enters Extreme Saver &amp; Deep Doze overnight</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="chk-sleep"><span class="slider"></span></label>
+          </div>
+          <div class="collapse-wrap" id="col-sleep">
+            <div class="collapse-inner">
+              <div class="collapse-box">
+                <div class="time-row">
+                  <label class="time-field"><span data-i18n="sleep.start">Sleep Start</span><input type="time" id="inp-sleep-start" value="23:00"></label>
+                  <label class="time-field"><span data-i18n="sleep.end">Wake End</span><input type="time" id="inp-sleep-end" value="06:00"></label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-name" data-i18n="sleep.radios">Pause Wi-Fi &amp; Bluetooth</div>
+                    <div class="setting-hint" data-i18n="sleep.radios_h">Restores radios cleanly when you wake</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chk-sleep-radios"><span class="slider"></span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Power Sub 2: Charging -->
+      <div class="sub-page" id="pwr-charge">
+        <div class="card" id="card-bypass">
+          <div class="card-head" style="margin-bottom:4px">
+            <div class="setting-info">
+              <h3 class="card-title" data-i18n="bypass.title">Bypass Charging</h3>
+              <div class="card-sub" data-i18n="bypass.hint">Runs device directly from USB (~0 mA battery)</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="chk-bypass"><span class="slider"></span></label>
+          </div>
+          <div class="mode-desc hidden" id="bypass-unsupported-note"></div>
+          <div class="bypass-meter tnum">
+            <div><small data-i18n="bypass.status">Status</small><strong id="chg-bypass-state">--</strong></div>
+            <div><small data-i18n="bypass.live_i">Battery Current</small><strong id="chg-bypass-ma">-- mA</strong></div>
+          </div>
+          <button class="secondary-btn" id="btn-test-bypass" type="button" data-i18n="bypass.test">Test Hardware Bypass Support</button>
+          <div class="result-banner hidden" id="bypass-test-res"></div>
+        </div>
+
+        <div class="card" id="card-chg-speed">
+          <h3 class="card-title" data-i18n="chg.speed_t">Charge Current Limit</h3>
+          <div class="card-sub" id="chg-speed-hint" style="margin-bottom:10px" data-i18n="chg.speed_h">Caps max battery charging current</div>
+          <div class="seg-group" id="chg-speed-seg">
+            <button type="button" class="active" data-cma="0" data-i18n="chg.speed_max">Max</button>
+            <button type="button" data-cma="4500">4.5A</button>
+            <button type="button" data-cma="3000">3.0A</button>
+            <button type="button" data-cma="1500">1.5A</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title" style="margin-bottom:6px" data-i18n="chg.safety_t">Limits &amp; Safety</h3>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="chg.auto_byp">Auto-Bypass in Games</div>
+                <div class="setting-hint" data-i18n="chg.auto_byp_h">Enables bypass automatically when gaming on USB</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-auto-bypass"><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="chg.notify">Persistent Bypass Indicator</div>
+                <div class="setting-hint" data-i18n="chg.notify_h">Shows pinned status notification while bypass holds</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-bypass-notify"><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="chg.full_notif">Full 100% Alert (0 mA)</div>
+                <div class="setting-hint" data-i18n="chg.full_notif_h">Notifies once charging hits 100% and current drops to 0 mA</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-chg-full-notif"><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="chg.lim_notif">Charge Limit Reached Alert</div>
+                <div class="setting-hint" data-i18n="chg.lim_notif_h">Notifies when charging stops at your configured limit</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-chg-lim-notif"><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="chg.unplug">Auto-Off on Unplug</div>
+                <div class="setting-hint" data-i18n="chg.unplug_h">Disables manual bypass automatically when USB is disconnected</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-bypass-autooff"><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="chg.limit">Charge Limit</div>
+                <div class="setting-hint" data-i18n="chg.limit_h">Stop charging at target % to reduce battery wear</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-chg-limit"><span class="slider"></span></label>
+            </div>
+            <div class="collapse-wrap" id="col-chg-limit">
+              <div class="collapse-inner">
+                <div class="collapse-box">
+                  <div>
+                    <div class="range-hdr"><span data-i18n="chg.stop_at">Stop at</span><strong class="tnum" id="lbl-lim-stop">80%</strong></div>
+                    <input type="range" id="rng-lim-stop" min="50" max="99" value="80">
+                  </div>
+                  <div>
+                    <div class="range-hdr"><span data-i18n="chg.res_at">Resume below</span><strong class="tnum" id="lbl-lim-res">70%</strong></div>
+                    <input type="range" id="rng-lim-res" min="20" max="95" value="70">
+                  </div>
+                  <button class="secondary-btn" id="btn-full-once" type="button" data-i18n="chg.full_once">Charge to 100% Once</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="chg.tguard">Thermal Charge Guard</div>
+                <div class="setting-hint" data-i18n="chg.tguard_h">Pauses charging above limit until battery cools 3°C</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-tguard"><span class="slider"></span></label>
+            </div>
+            <div class="collapse-wrap" id="col-tguard">
+              <div class="collapse-inner">
+                <div class="collapse-box">
+                  <div class="range-hdr"><span data-i18n="chg.max_t">Max Battery Temp</span><strong class="tnum" id="lbl-tguard">42°C</strong></div>
+                  <input type="range" id="rng-tguard" min="36" max="48" value="42">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="chg.alert">Overheat Alert</div>
+                <div class="setting-hint" data-i18n="chg.alert_h">Warns immediately if battery crosses safe temp</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-twarn"><span class="slider"></span></label>
+            </div>
+            <div class="collapse-wrap" id="col-twarn">
+              <div class="collapse-inner">
+                <div class="collapse-box">
+                  <div class="range-hdr"><span data-i18n="chg.alert_t">Alert Threshold</span><strong class="tnum" id="lbl-twarn">43°C</strong></div>
+                  <input type="range" id="rng-twarn" min="38" max="50" value="43">
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Power Sub 3: Drain & Health + Collapsible Wakelocks + History -->
+      <div class="sub-page" id="pwr-drain">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title" data-i18n="bh.title">Battery Health</h3>
+              <div class="card-sub" data-i18n="bh.sub">Measured capacity &amp; fuel gauge</div>
+            </div>
+          </div>
+          <div class="dual-health tnum">
+            <div class="health-box primary">
+              <small data-i18n="bh.real">Real Capacity</small>
+              <strong id="real-health-pct">--%</strong>
+              <span id="real-health-mah">-- mAh</span>
+            </div>
+            <div class="health-box">
+              <small data-i18n="bh.chip">Fuel Gauge &amp; Cycles</small>
+              <strong id="chip-health-val">-- mAh</strong>
+              <span id="chip-cycle-val">--</span>
+            </div>
+          </div>
+          <div class="detail-list" id="health-sessions-list" style="margin-top:8px"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title" data-i18n="apps.title">Top App Drain</h3>
+              <div class="card-sub" data-i18n="apps.sub">Tap an app for full foreground, CPU &amp; net detail</div>
+            </div>
+          </div>
+          <div class="kv-grid tnum" style="margin-bottom:8px">
+            <div class="kv-item"><div class="kv-top"><span data-i18n="apps.ov_since">Since Unplug</span></div><strong id="au-since">--</strong></div>
+            <div class="kv-item"><div class="kv-top"><span data-i18n="apps.ov_launches">Launches</span></div><strong id="au-launches">--</strong></div>
+            <div class="kv-item"><div class="kv-top"><span data-i18n="apps.ov_data">Network</span></div><strong id="au-data">--</strong></div>
+            <div class="kv-item"><div class="kv-top"><span data-i18n="apps.ov_other">System/Other</span></div><strong id="au-other">--</strong></div>
+          </div>
+          <div class="toolbar-row">
+            <span style="font-size:12px;font-weight:700;color:var(--muted)" id="app-usage-count" data-i18n="apps.none_short">0 apps</span>
+            <button class="sort-btn" id="btn-drain-sort" type="button">
+              <span id="drain-sort-lbl" data-i18n="sort.usage">Usage</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="sort-menu hidden" id="drain-sort-menu">
+              <button type="button" class="sort-opt active" data-dsort="mah" data-i18n="sort.usage">Usage (mAh)</button>
+              <button type="button" class="sort-opt" data-dsort="rate" data-i18n="sort.rate">Drain Rate (%/h)</button>
+              <button type="button" class="sort-opt" data-dsort="time" data-i18n="sort.time">Active Time</button>
+              <button type="button" class="sort-opt" data-dsort="net" data-i18n="sort.network">Network</button>
+            </div>
+          </div>
+          <div class="detail-list" id="drain-list"></div>
+        </div>
+
+        <!-- Collapsible Hardware & Partial Wakelocks Card -->
+        <div class="card" id="card-wakelocks">
+          <button class="checks-trigger" id="btn-wl-toggle" type="button" style="border-top:none;margin-top:0;padding:0">
+            <div style="text-align:left">
+              <h3 class="card-title" data-i18n="wl.card_t">Wakelocks &amp; Kernel Wakeups</h3>
+              <div class="card-sub" data-i18n="wl.card_h">Hardware wakeup sources &amp; partial wakelocks</div>
+            </div>
+            <svg class="chev" id="wl-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="collapse-wrap" id="col-wl">
+            <div class="collapse-inner">
+              <div class="wl-group-lbl" data-i18n="wl.hw_title">Kernel Hardware Wakeups</div>
+              <div class="detail-list" id="list-hw-wl"></div>
+              <div class="wl-group-lbl" data-i18n="wl.app_title">Partial App Wakelocks</div>
+              <div class="detail-list" id="list-partial-wl"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title" data-i18n="hist.title">Session History</h3>
+          <div class="card-sub" style="margin-bottom:8px" data-i18n="hist.sub">Recent completed charge &amp; drain cycles</div>
+          <div class="seg-group" id="hist-filter-seg" style="margin-bottom:9px">
+            <button type="button" class="active" data-hf="all" data-i18n="hist.all">All</button>
+            <button type="button" data-hf="chg" data-i18n="hist.chg">Charging</button>
+            <button type="button" data-hf="dis" data-i18n="hist.dis">Discharging</button>
+          </div>
+          <div class="detail-list" id="hist-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: PERFORMANCE -->
+    <section class="tab-page" id="page-perf">
+      <div class="subtab-bar" id="perf-subtabs">
+        <button type="button" class="active" data-sub="perf-gb" data-i18n="perf.sub_gb">Game Booster</button>
+        <button type="button" data-sub="perf-kernel" data-i18n="perf.sub_kern">Kernel</button>
+        <button type="button" data-sub="perf-kcal" data-i18n="perf.sub_disp">Display</button>
+      </div>
+
+      <!-- Performance Sub 1: Game Booster -->
+      <div class="sub-page active" id="perf-gb">
+        <div class="card">
+          <div class="card-head" style="margin-bottom:4px">
+            <div class="setting-info">
+              <h3 class="card-title" data-i18n="gb.title">Game Booster</h3>
+              <div class="card-sub" data-i18n="gb.hint">Auto-tunes uclamp, GPU/DDR &amp; background isolation</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="chk-gb"><span class="slider"></span></label>
+          </div>
+          <div class="collapse-wrap" id="col-gb">
+            <div class="collapse-inner">
+              <div class="collapse-box">
+                <div class="seg-group" id="gb-prof-seg">
+                  <button type="button" data-gb="lite" data-i18n="gb.prof_lite">Lite</button>
+                  <button type="button" class="active" data-gb="balanced_plus" data-i18n="gb.prof_bal">Balanced+</button>
+                  <button type="button" data-gb="competitive" data-i18n="gb.prof_pro">Pro</button>
+                </div>
+                <div class="mode-desc" id="gb-desc"></div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-name" data-i18n="gb.dnd">Auto Do Not Disturb</div>
+                    <div class="setting-hint" data-i18n="gb.dnd_h">Mutes interruptions while a listed game is foreground</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chk-gb-dnd"><span class="slider"></span></label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-name" data-i18n="gb.bright">Lock Auto-Brightness</div>
+                    <div class="setting-hint" data-i18n="gb.bright_h">Prevents accidental dimming while holding landscape</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chk-gb-bright"><span class="slider"></span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title" data-i18n="gb.list_t">Managed Games</h3>
+              <div class="card-sub" id="gb-list-sub">--</div>
+            </div>
+          </div>
+          <div class="seg-group" id="gb-filter-seg" style="margin-bottom:8px">
+            <button type="button" class="active" data-gf="all" data-i18n="gb.f_all">All</button>
+            <button type="button" data-gf="boosted" data-i18n="gb.f_boosted">Boosted</button>
+          </div>
+          <div class="search-wrap">
+            <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="search" class="search-input" id="gb-search" data-i18n-ph="gb.search_ph" placeholder="Search games or packages...">
+          </div>
+          <div class="detail-list" id="gb-games-list"></div>
+        </div>
+      </div>
+
+      <!-- Performance Sub 2: Kernel -->
+      <div class="sub-page" id="perf-kernel">
+        <div class="card cluster-card" id="box-cpu-little">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title" id="lbl-p0-cluster" data-i18n="kern.little">LITTLE Cluster</h3>
+              <div class="card-sub" id="p0-range-sub">--</div>
+            </div>
+            <span class="cluster-live tnum" id="live-p0-mhz">-- MHz</span>
+          </div>
+          <div class="form-col"><label data-i18n="perf.gov">Governor</label><select id="sel-p0-gov"></select></div>
+          <div class="form-grid">
+            <div class="form-col"><label data-i18n="perf.min_freq">Min Freq</label><select id="sel-p0-min"></select></div>
+            <div class="form-col"><label data-i18n="perf.max_freq">Max Freq</label><select id="sel-p0-max"></select></div>
+          </div>
+        </div>
+
+        <div class="card cluster-card" id="box-cpu-big">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title" id="lbl-p6-cluster" data-i18n="kern.big">BIG Cluster</h3>
+              <div class="card-sub" id="p6-range-sub">--</div>
+            </div>
+            <span class="cluster-live tnum" id="live-p6-mhz">-- MHz</span>
+          </div>
+          <div class="form-col"><label data-i18n="perf.gov">Governor</label><select id="sel-p6-gov"></select></div>
+          <div class="form-grid">
+            <div class="form-col"><label data-i18n="perf.min_freq">Min Freq</label><select id="sel-p6-min"></select></div>
+            <div class="form-col"><label data-i18n="perf.max_freq">Max Freq</label><select id="sel-p6-max"></select></div>
+          </div>
+        </div>
+
+        <div class="card cluster-card" id="box-gpu">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title" id="lbl-gpu-cluster" data-i18n="kern.gpu">GPU</h3>
+              <div class="card-sub" id="gpu-range-sub">--</div>
+            </div>
+            <span class="cluster-live tnum" id="live-gpu-mhz">-- MHz</span>
+          </div>
+          <div class="form-col"><label data-i18n="perf.gov">Governor</label><select id="sel-gpu-gov"></select></div>
+          <div class="form-grid">
+            <div class="form-col"><label data-i18n="perf.min_freq">Min Freq</label><select id="sel-gpu-min"></select></div>
+            <div class="form-col"><label data-i18n="perf.max_freq">Max Freq</label><select id="sel-gpu-max"></select></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title" data-i18n="kern.ionet">I/O &amp; Network</h3>
+              <div class="card-sub" id="kern-prof-sub">Profile: flow_default</div>
+            </div>
+            <button class="chip-btn danger" id="btn-restore-kern" type="button" data-i18n="kern.restore">Restore Defaults</button>
+          </div>
+          <div class="form-grid">
+            <div class="form-col" id="col-io-wrap"><label data-i18n="perf.io_sched">I/O Scheduler</label><select id="sel-io"></select></div>
+            <div class="form-col"><label data-i18n="perf.tcp_cc">TCP Congestion</label><select id="sel-tcp"></select></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Performance Sub 3: Display (KCAL) -->
+      <div class="sub-page" id="perf-kcal">
+        <div class="card">
+          <h3 class="card-title" data-i18n="kcal.title">Display Calibration (KCAL)</h3>
+          <div class="card-sub" style="margin-bottom:10px" data-i18n="kcal.sub">Live RGB, saturation, contrast &amp; brightness tuning</div>
+          <div class="seg-group" id="kcal-preset-seg" style="margin-bottom:12px">
+            <button type="button" class="active" data-kp="stock" data-i18n="kcal.stock">Stock</button>
+            <button type="button" data-kp="vivid" data-i18n="kcal.vivid">Vivid</button>
+            <button type="button" data-kp="warm" data-i18n="kcal.warm">Warm</button>
+            <button type="button" data-kp="crisp" data-i18n="kcal.crisp">Crisp</button>
+          </div>
+          <div class="collapse-box" style="margin-bottom:10px">
+            <div><div class="range-hdr"><span data-i18n="kcal.red">Red (R)</span><strong class="tnum" id="lbl-kr">256</strong></div><input type="range" id="rng-kr" min="20" max="256" value="256"></div>
+            <div><div class="range-hdr"><span data-i18n="kcal.green">Green (G)</span><strong class="tnum" id="lbl-kg">256</strong></div><input type="range" id="rng-kg" min="20" max="256" value="256"></div>
+            <div><div class="range-hdr"><span data-i18n="kcal.blue">Blue (B)</span><strong class="tnum" id="lbl-kb">256</strong></div><input type="range" id="rng-kb" min="20" max="256" value="256"></div>
+            <div><div class="range-hdr"><span data-i18n="kcal.sat">Saturation</span><strong class="tnum" id="lbl-ksat">255</strong></div><input type="range" id="rng-ksat" min="128" max="383" value="255"></div>
+            <div><div class="range-hdr"><span data-i18n="kcal.cont">Contrast</span><strong class="tnum" id="lbl-kcont">255</strong></div><input type="range" id="rng-kcont" min="128" max="383" value="255"></div>
+            <div><div class="range-hdr"><span data-i18n="kcal.bright">Brightness (Val)</span><strong class="tnum" id="lbl-kval">255</strong></div><input type="range" id="rng-kval" min="128" max="383" value="255"></div>
+          </div>
+          <button class="primary-btn" id="btn-apply-kcal" type="button" data-i18n="kcal.apply">Apply Display Profile</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: SYSTEM -->
+    <section class="tab-page" id="page-system">
+      <div class="subtab-bar" id="sys-subtabs">
+        <button type="button" class="active" data-sub="sys-hib" data-i18n="sys.sub_hib">Hibernator</button>
+        <button type="button" data-sub="sys-doze" data-i18n="sys.sub_doze">Doze</button>
+        <button type="button" data-sub="sys-tweaks" data-i18n="sys.sub_twk">Tweaks</button>
+        <button type="button" data-sub="sys-guard" data-i18n="sys.sub_guard">Guard</button>
+      </div>
+
+      <!-- System Sub 1: Hibernator -->
+      <div class="sub-page active" id="sys-hib">
+        <div class="card">
+          <div class="card-head" style="margin-bottom:4px">
+            <div class="setting-info">
+              <h3 class="card-title" data-i18n="hib.title">Flow Hibernator</h3>
+              <div class="card-sub" data-i18n="hib.hint">Stops idle background wakeups after screen off</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="chk-hib"><span class="slider"></span></label>
+          </div>
+          <div class="collapse-wrap" id="col-hib">
+            <div class="collapse-inner">
+              <div class="collapse-box">
+                <div class="seg-group" id="hib-mode-seg">
+                  <button type="button" class="active" data-hmode="deep" data-i18n="hib.deep">Deep • Force Stop</button>
+                  <button type="button" data-hmode="soft" data-i18n="hib.soft">Soft • Keep Alarms</button>
+                </div>
+                <div>
+                  <div class="setting-name" style="margin-bottom:6px;font-size:12px" data-i18n="hib.delay">Screen-Off Delay</div>
+                  <div class="seg-group" id="hib-delay-seg">
+                    <button type="button" data-hd="1">1m</button>
+                    <button type="button" data-hd="2">2m</button>
+                    <button type="button" data-hd="3">3m</button>
+                    <button type="button" data-hd="5">5m</button>
+                    <button type="button" data-hd="10">10m</button>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-name" data-i18n="hib.skip_media">Skip Active Media</div>
+                    <div class="setting-hint" data-i18n="hib.skip_media_h">Never stop apps playing audio or video</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chk-hib-media"><span class="slider"></span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+          <button class="primary-btn violet" id="btn-hib-now" type="button" style="margin-top:12px">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <span data-i18n="hib.btn_now">Hibernate Listed Apps Now</span>
+          </button>
+          <div class="result-banner hidden" id="hib-now-res"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title" data-i18n="hib.list_t">Hibernation App List</h3>
+              <div class="card-sub" id="hib-list-sub">--</div>
+            </div>
+          </div>
+          <div class="seg-group" id="hib-filter-seg" style="margin-bottom:8px">
+            <button type="button" class="active" data-hf="all" data-i18n="hib.f_all">All</button>
+            <button type="button" data-hf="hib" data-i18n="hib.f_hib">Hibernated</button>
+            <button type="button" data-hf="frz" data-i18n="hib.f_frz">Frozen</button>
+          </div>
+          <div class="search-wrap">
+            <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="search" class="search-input" id="hib-search" data-i18n-ph="hib.search_ph" placeholder="Search apps...">
+          </div>
+          <div class="detail-list" id="hib-apps-list"></div>
+        </div>
+      </div>
+
+      <!-- System Sub 2: Doze Whitelist -->
+      <div class="sub-page" id="sys-doze">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title" data-i18n="doze.title">Doze Whitelist</h3>
+              <div class="card-sub" data-i18n="doze.hint">Apps allowed to bypass Deep Doze background limits</div>
+            </div>
+          </div>
+          <div class="seg-group" id="doze-filter-seg" style="margin-bottom:8px">
+            <button type="button" class="active" data-df="user" data-i18n="doze.user">User Apps</button>
+            <button type="button" data-df="system" data-i18n="doze.sys">System Protected</button>
+          </div>
+          <div class="search-wrap">
+            <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="search" class="search-input" id="doze-search" data-i18n-ph="doze.search_ph" placeholder="Search Doze apps...">
+          </div>
+          <div class="detail-list" id="doze-list"></div>
+        </div>
+      </div>
+
+      <!-- System Sub 3: Tweaks & Maintenance -->
+      <div class="sub-page" id="sys-tweaks">
+        <div class="card">
+          <h3 class="card-title" style="margin-bottom:8px" data-i18n="twk.title">System Tweaks</h3>
+
+          <div class="setting-block setting-col" id="row-scroll-rro">
+            <div>
+              <div class="setting-name" data-i18n="twk.scroll">Scroll Physics (RRO)</div>
+              <div class="setting-hint" id="sys-scroll-desc" data-i18n="twk.scroll_h">Adjusts fling glide inertia via overlay</div>
+            </div>
+            <div class="seg-group" id="scroll-seg">
+              <button type="button" data-sc="snappy" data-i18n="scroll.crisp">Crisp</button>
+              <button type="button" data-sc="stock" data-i18n="scroll.stock">Stock</button>
+              <button type="button" data-sc="silky" data-i18n="scroll.silky">Silky</button>
+              <button type="button" data-sc="smooth" data-i18n="scroll.fluid">Fluid</button>
+              <button type="button" data-sc="long_glide" data-i18n="scroll.ultra">Ultra</button>
+            </div>
+          </div>
+
+          <div class="setting-block setting-col" id="row-touch-rro">
+            <div>
+              <div class="setting-name" data-i18n="twk.touch">Touch Sensitivity (Slop)</div>
+              <div class="setting-hint" data-i18n="twk.touch_h">Drag distance before scrolling starts</div>
+            </div>
+            <div class="seg-group" id="touch-seg">
+              <button type="button" data-tc="stock" data-i18n="sys.touch_stock">Stock (6dp)</button>
+              <button type="button" data-tc="responsive" data-i18n="sys.touch_resp">Responsive (4dp)</button>
+            </div>
+          </div>
+
+          <div class="setting-block setting-col">
+            <div class="setting-name" data-i18n="twk.anim">Animation Scale</div>
+            <div class="seg-group" id="anim-seg">
+              <button type="button" data-an="1.0">1.0x</button>
+              <button type="button" data-an="0.75">0.75x</button>
+              <button type="button" data-an="0.5">0.5x</button>
+              <button type="button" data-an="0.0" data-i18n="sys.anim_off">Off</button>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="twk.mob">Disable Mobile Data Always On</div>
+                <div class="setting-hint" data-i18n="twk.mob_h">Keeps cellular radio idle on Wi-Fi</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-mob-off"><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="twk.blur">Disable Window Blurs</div>
+                <div class="setting-hint" data-i18n="twk.blur_h">Reduces GPU composition load in UI</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-blur-off"><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="twk.bgr">Auto-Restrict Abusive Background</div>
+                <div class="setting-hint" data-i18n="twk.bgr_h">Caps apps with excessive background battery drain</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-bgr"><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name" data-i18n="twk.freezer">Cached App Freezer</div>
+                <div class="setting-hint" data-i18n="twk.freezer_h">Freezes idle cached apps with 0% CPU</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chk-freezer"><span class="slider"></span></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title" data-i18n="maint.title">1-Tap Maintenance</h3>
+          <div class="card-sub" style="margin-bottom:10px" data-i18n="maint.hint">Runs ART speed-profile compile and storage TRIM</div>
+          <button class="primary-btn" id="btn-maint" type="button" data-i18n="maint.btn">Run Maintenance</button>
+          <div class="result-banner hidden" id="maint-res"></div>
+        </div>
+      </div>
+
+      <!-- System Sub 4: Guard (Adblock, Firewall & App Control) -->
+      <div class="sub-page" id="sys-guard">
+        <div class="card" id="card-adblock">
+          <div class="card-head" style="margin-bottom:6px">
+            <div class="setting-info">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <h3 class="card-title" data-i18n="guard.adb_t">System Adblock</h3>
+                <span class="pill accent" id="adb-status-pill" data-i18n="guard.off">Off</span>
+              </div>
+              <div class="card-sub" data-i18n="guard.adb_h">Blocks ads and trackers system-wide via hosts mount</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="chk-adblock"><span class="slider"></span></label>
+          </div>
+          <div class="guard-meta-row tnum">
+            <span id="adb-domains">--</span>
+            <span id="adb-updated">--</span>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <button type="button" class="secondary-btn" id="btn-adb-update" style="flex:1" data-i18n="guard.adb_upd">Update Hosts List</button>
+          </div>
+          <div class="guard-wl-wrap">
+            <div class="guard-wl-inp-row">
+              <input type="text" class="cx-input" id="inp-adb-wl" data-i18n-ph="guard.adb_wl_ph" placeholder="Whitelist domain (e.g. ads.example.com)">
+              <button type="button" class="chip-btn on-ok" id="btn-adb-wl-add" data-i18n="guard.add">Add</button>
+            </div>
+            <div class="guard-wl-chips" id="adb-wl-chips"></div>
+          </div>
+        </div>
+
+        <div class="card" id="card-firewall">
+          <div class="card-head" style="margin-bottom:6px">
+            <div class="setting-info">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <h3 class="card-title" data-i18n="guard.fw_t">Per-App Firewall</h3>
+                <span class="pill accent" id="fw-status-pill" data-i18n="guard.off">Off</span>
+              </div>
+              <div class="card-sub" data-i18n="guard.fw_h">Blocks Wi-Fi and Mobile Data per app without using a VPN slot</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="chk-firewall"><span class="slider"></span></label>
+          </div>
+          <div class="seg-group" id="fw-filter-seg" style="margin-bottom:8px">
+            <button type="button" class="active" data-fwf="all" data-i18n="hib.f_all">All</button>
+            <button type="button" data-fwf="blocked" data-i18n="guard.fw_blocked">Blocked</button>
+          </div>
+          <div class="search-wrap">
+            <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="search" class="search-input" id="fw-search" data-i18n-ph="common.search_apps" placeholder="Search apps...">
+          </div>
+          <div class="detail-list" id="fw-apps-list"></div>
+        </div>
+
+        <div class="card" id="card-appctrl">
+          <div class="card-head" style="margin-bottom:6px">
+            <div>
+              <h3 class="card-title" data-i18n="guard.ac_t">App Control</h3>
+              <div class="card-sub" data-i18n="guard.ac_h">Manage auto-start receivers, AppOps permissions &amp; safe debloat</div>
+            </div>
+          </div>
+          <div class="seg-group" id="ac-filter-seg" style="margin-bottom:8px">
+            <button type="button" class="active" data-acf="user" data-i18n="doze.user">User Apps</button>
+            <button type="button" data-acf="system" data-i18n="guard.sys">System</button>
+            <button type="button" data-acf="disabled" data-i18n="guard.disabled">Disabled</button>
+            <button type="button" data-acf="all" data-i18n="hib.f_all">All</button>
+          </div>
+          <div class="search-wrap">
+            <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="search" class="search-input" id="ac-search" data-i18n-ph="common.search_apps" placeholder="Search apps...">
+          </div>
+          <div class="detail-list" id="ac-apps-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 4-Tab Floating Bottom Navigation -->
+  <nav class="bottom-nav">
+    <button type="button" class="nav-btn active" data-tab="page-home">
+      <span class="nav-pill"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg></span>
+      <span data-i18n="nav.overview">Overview</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="page-power">
+      <span class="nav-pill"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="16" height="10" rx="2"/><path d="M22 11v2"/><path d="M6 10v4"/><path d="M10 10v4"/></svg></span>
+      <span data-i18n="nav.power">Power</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="page-perf">
+      <span class="nav-pill"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 1v3"/><path d="M15 1v3"/><path d="M9 20v3"/><path d="M15 20v3"/><path d="M20 9h3"/><path d="M20 14h3"/><path d="M1 9h3"/><path d="M1 14h3"/></svg></span>
+      <span data-i18n="nav.perf">Performance</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="page-system">
+      <span class="nav-pill"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></span>
+      <span data-i18n="nav.system">System</span>
+    </button>
+  </nav>
+
+  <!-- Settings, Theme, Language, Backup & About Sheet -->
+  <div class="modal-backdrop hidden" id="settings-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong data-i18n="set.title">Settings &amp; About</strong>
+        <button class="icon-btn" id="btn-close-settings" type="button" data-i18n-title="common.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <div class="sheet-sec">
+        <div class="sheet-lbl" data-i18n="set.lang">Language</div>
+        <div class="seg-group" id="lang-seg">
+          <button type="button" class="active" data-lang="en">English (EN)</button>
+          <button type="button" data-lang="id">Indonesia (ID)</button>
+        </div>
+      </div>
+      <div class="sheet-sec">
+        <div class="sheet-lbl" data-i18n="set.theme">Theme</div>
+        <div class="seg-group" id="theme-seg">
+          <button type="button" class="active" data-th="dark" data-i18n="set.dark">Dark</button>
+          <button type="button" data-th="light" data-i18n="set.light">Light</button>
+        </div>
+      </div>
+      <div class="sheet-sec">
+        <div class="sheet-lbl" data-i18n="set.backup">Config Backup &amp; Restore</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <button class="secondary-btn" id="btn-export" type="button" data-i18n="set.export">Export JSON</button>
+          <button class="secondary-btn" id="btn-import" type="button" data-i18n="set.import">Restore JSON</button>
+        </div>
+        <div class="result-banner hidden" id="backup-result"></div>
+      </div>
+      <div class="sheet-sec">
+        <div class="sheet-lbl" data-i18n="set.about">Device &amp; Module Info</div>
+        <div class="about-grid tnum">
+          <div class="about-kv"><small data-i18n="ab.device">DEVICE</small><strong id="ab-device">--</strong></div>
+          <div class="about-kv"><small data-i18n="ab.android">ANDROID</small><strong id="ab-android">--</strong></div>
+          <div class="about-kv"><small data-i18n="ab.kernel">KERNEL</small><strong id="ab-kernel">--</strong></div>
+          <div class="about-kv"><small data-i18n="ab.bypass_hw">BYPASS HW</small><strong id="ab-bypass">--</strong></div>
+          <div class="about-kv"><small data-i18n="ab.ver">VERSION</small><strong id="ab-ver">v2.3.0</strong></div>
+          <div class="about-kv"><small data-i18n="ab.daemon">DAEMON</small><strong id="ab-daemon">--</strong></div>
+          <div class="about-kv"><small data-i18n="ab.transport">TRANSPORT</small><strong id="ab-root">--</strong></div>
+          <div class="about-kv"><small data-i18n="ab.ota">OTA SOURCE</small><strong id="ab-ota" data-i18n="ab.ota_val">GitHub Releases</strong></div>
+        </div>
+        <button class="secondary-btn" id="btn-copy-diag" type="button" style="margin-top:8px" data-i18n="set.copy_diag">Copy Diagnostics</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bypass Info Modal -->
+  <div class="modal-backdrop hidden" id="bypass-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong data-i18n="bp_m.title">True Hardware Bypass</strong>
+        <button class="icon-btn" id="btn-close-bypass" type="button" data-i18n-title="common.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <div class="sheet-sec">
+        <span class="pill ok" id="bypass-modal-node" style="margin-bottom:6px">Hardware Bypass</span>
+        <p style="margin:4px 0 0;font-size:12.5px;color:var(--text-soft)" id="bypass-modal-desc" data-i18n="bp_m.body"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- App Detail Modal -->
+  <div class="modal-backdrop hidden" id="app-modal">
+    <div class="modal-card">
+      <div class="modal-head" style="gap:10px">
+        <div class="row-left" style="min-width:0;flex:1">
+          <div id="am-icon" class="am-icon-wrap"></div>
+          <div style="min-width:0;flex:1">
+            <strong id="am-name" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">App</strong>
+            <div class="card-sub" id="am-pkg">--</div>
+          </div>
+        </div>
+        <button class="icon-btn" id="btn-close-app" type="button" data-i18n-title="common.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <div class="sheet-sec tnum">
+        <div class="sheet-lbl" data-i18n="apps.detail_drain">ESTIMATED BATTERY DRAIN</div>
+        <div style="font-size:24px;font-weight:800;color:var(--ok)" id="am-mah">-- mAh</div>
+        <div class="card-sub" id="am-rate">--% • -- %/h</div>
+      </div>
+      <div class="sheet-sec tnum">
+        <div class="about-grid">
+          <div class="about-kv"><small data-i18n="apps.ov_fg">FOREGROUND</small><strong id="am-fg">--</strong></div>
+          <div class="about-kv"><small data-i18n="apps.ov_bg">BACKGROUND</small><strong id="am-bg">--</strong></div>
+          <div class="about-kv"><small data-i18n="apps.ov_cpu">CPU TIME</small><strong id="am-cpu">--</strong></div>
+          <div class="about-kv"><small data-i18n="apps.ov_net">NETWORK</small><strong id="am-net">--</strong></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Memory Inspector Fullscreen Overlay -->
+  <div class="subview-overlay hidden" id="view-memory">
+    <div class="subview-hdr">
+      <div class="subview-hdr-inner">
+        <div class="subview-hdr-left">
+          <button class="icon-btn" id="btn-mem-back" type="button" data-i18n-title="common.back" aria-label="Back"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
+          <div style="min-width:0">
+            <div class="subview-title" data-i18n="mem_v.title">Memory &amp; Running Apps</div>
+            <div class="subview-sub tnum" id="mem-v-sub">--</div>
+          </div>
+        </div>
+        <button class="chip-btn" id="btn-mem-trim" type="button" data-i18n="mem_v.reclaim">Trim Cache</button>
+      </div>
+    </div>
+    <div class="subview-body">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title tnum" id="mem-sum-used">-- / -- MB</h3>
+            <div class="card-sub tnum" id="mem-sum-avail">-- free</div>
+          </div>
+          <span class="pill accent tnum" id="mem-sum-pct">--%</span>
+        </div>
+        <div class="stor-stack-bar" id="mem-stack-bar"></div>
+        <div class="mem-sum-grid tnum">
+          <div class="mem-chip"><small data-i18n="mem_v.apps">Apps</small><strong id="mc-apps">--</strong></div>
+          <div class="mem-chip"><small data-i18n="mem_v.sys">System</small><strong id="mc-sys">--</strong></div>
+          <div class="mem-chip"><small data-i18n="mem_v.zram">zRAM</small><strong id="mc-zram">--</strong></div>
+          <div class="mem-chip"><small data-i18n="mem_v.free">Free</small><strong id="mc-free">--</strong></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="seg-group" id="mem-filter-seg" style="margin-bottom:8px">
+          <button type="button" class="active" data-mf="all" data-i18n="mem_v.f_all">All</button>
+          <button type="button" data-mf="active" data-i18n="mem_v.f_act">Active</button>
+          <button type="button" data-mf="cached" data-i18n="mem_v.f_cac">Cached</button>
+          <button type="button" data-mf="frozen" data-i18n="mem_v.f_frz">Frozen</button>
+        </div>
+        <div class="cx-tools">
+          <div class="search-wrap" style="flex:1;margin-bottom:0">
+            <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="search" class="search-input" id="mem-search" data-i18n-ph="mem_v.search_ph" placeholder="Search running apps..." style="margin-bottom:0">
+          </div>
+          <select class="mini-select" id="mem-sort" aria-label="Sort Memory">
+            <option value="ram" data-i18n="mem_v.sort_ram">RAM ↓</option>
+            <option value="zram" data-i18n="mem_v.sort_zram">zRAM ↓</option>
+            <option value="name" data-i18n="mem_v.sort_name">Name</option>
+          </select>
+        </div>
+        <div class="detail-list" id="mem-proc-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Storage Breakdown & CX File Explorer Overlay -->
+  <div class="subview-overlay hidden" id="view-storage">
+    <div class="subview-hdr">
+      <div class="subview-hdr-inner">
+        <div class="subview-hdr-left">
+          <button class="icon-btn" id="btn-stor-back" type="button" data-i18n-title="common.back" aria-label="Back"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
+          <div style="min-width:0">
+            <div class="subview-title" data-i18n="stor_v.title">Storage &amp; File Explorer</div>
+            <div class="subview-sub tnum" id="stor-v-sub">--</div>
+          </div>
+        </div>
+        <div class="top-actions" style="gap:6px">
+          <button class="icon-btn" id="btn-cx-refresh" type="button" data-i18n-title="topbar.refresh_title" aria-label="Refresh"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
+          <button class="icon-btn hidden" id="btn-cx-home" type="button" data-i18n-title="stor_v.home" aria-label="Home"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg></button>
+        </div>
+      </div>
+    </div>
+    <div class="subview-body">
+      <div class="subtab-bar" id="stor-mode-seg" style="margin-bottom:10px">
+        <button type="button" class="active" data-smode="browse" data-i18n="stor_v.mode_browse">Browse</button>
+        <button type="button" data-smode="analyze" data-i18n="stor_v.mode_analyze">Analyze</button>
+        <button type="button" data-smode="clean" data-i18n="stor_v.mode_clean">Clean</button>
+      </div>
+
+      <!-- Storage Pane 1: Browse (Cx Explorer) -->
+      <div id="stor-pane-browse">
+        <div id="stor-home-wrap">
+          <div class="card cx-donut-card">
+            <div class="cx-donut-top">
+              <div class="cx-donut-wrap">
+                <svg class="cx-donut-svg" viewBox="0 0 120 120" aria-hidden="true">
+                  <circle class="cx-donut-track" cx="60" cy="60" r="48" />
+                  <circle class="cx-donut-fill" id="cx-donut-ring" cx="60" cy="60" r="48" stroke-dasharray="301.59" stroke-dashoffset="301.59" />
+                </svg>
+                <div class="cx-donut-center tnum">
+                  <strong id="stor-pct-pill">--%</strong>
+                  <small data-i18n="stor_v.used">Used</small>
+                </div>
+              </div>
+              <div class="cx-donut-info">
+                <div class="cx-donut-stat tnum" id="cx-donut-used">-- / -- GB</div>
+                <div class="card-sub tnum" id="cx-donut-free">-- GB free</div>
+                <div class="cx-donut-acts">
+                  <button type="button" class="chip-btn on-ok" id="btn-go-analyze" data-i18n="stor_v.mode_analyze">Analyze</button>
+                  <button type="button" class="chip-btn" id="btn-go-clean" data-i18n="stor_v.mode_clean">Clean</button>
+                </div>
+              </div>
+            </div>
+            <div class="stor-stack-bar" id="stor-stack-bar"></div>
+            <div class="stor-cat-grid" id="stor-cat-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="seg-group" id="cx-home-tabs" style="margin-bottom:10px">
+              <button type="button" class="active" data-chtab="local" data-i18n="cx.tab_local">Local</button>
+              <button type="button" data-chtab="library" data-i18n="cx.tab_library">Library</button>
+            </div>
+            <div id="cx-home-content"></div>
+          </div>
+        </div>
+
+        <div class="card hidden" id="cx-browser-card">
+          <div class="cx-sel-bar hidden" id="cx-sel-bar">
+            <span class="tnum" id="cx-sel-count">0 selected</span>
+            <div style="display:flex;align-items:center;gap:6px">
+              <button class="chip-btn cx-inline-btn" id="btn-cx-selall" type="button">
+                <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
+                <span id="cx-selall-lbl" data-i18n="cx.sel_all">Select All</span>
+              </button>
+              <button class="chip-btn danger cx-inline-btn" id="btn-cx-selclear" type="button" data-i18n="cx.clear">Clear</button>
+            </div>
+          </div>
+
+          <div class="cx-crumb-bar">
+            <button class="cx-mini-ico-btn" id="btn-cx-up" type="button" data-i18n-title="common.back" aria-label="Up">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>
+            </button>
+            <div class="cx-crumbs" id="cx-crumbs"></div>
+            <button class="cx-mini-ico-btn hidden" id="btn-cx-mkdir" type="button" data-i18n-title="cx.mkdir" aria-label="New Folder">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+            </button>
+            <button class="cx-mini-ico-btn" id="btn-cx-view" type="button" aria-label="Switch View"></button>
+          </div>
+
+          <div class="cx-trash-bar hidden" id="cx-trash-bar">
+            <span class="card-sub tnum" id="cx-trash-sub" data-i18n="cx.trash_hint">Deleted files kept safely</span>
+            <div style="display:flex;gap:6px">
+              <button class="chip-btn on-ok hidden" id="btn-cx-restore-sel" type="button" data-i18n="cx.restore">Restore</button>
+              <button class="chip-btn danger" id="btn-cx-empty-trash" type="button" data-i18n="cx.empty_trash">Empty Bin</button>
+            </div>
+          </div>
+
+          <div class="cx-paste-bar hidden" id="cx-paste-bar">
+            <span id="cx-paste-lbl">--</span>
+            <div style="display:flex;gap:6px">
+              <button class="chip-btn on-ok" id="btn-cx-paste" type="button" data-i18n="cx.paste">Paste Here</button>
+              <button class="chip-btn danger" id="btn-cx-cancel-clip" type="button" data-i18n="cx.cancel">Cancel</button>
+            </div>
+          </div>
+
+          <div class="cx-tools" id="cx-tools-row">
+            <div class="search-wrap" style="flex:1;margin-bottom:0">
+              <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input type="search" class="search-input" id="cx-search" data-i18n-ph="cx.search_ph" placeholder="Search files or folders..." style="margin-bottom:0">
+            </div>
+            <div class="cx-sort-wrap">
+              <button class="sort-btn" id="btn-cx-sort" type="button" aria-label="Sort Files">
+                <span id="cx-sort-lbl" data-i18n="cx.sort_name">Name</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <button class="sort-btn cx-dir-btn" id="btn-cx-sort-dir" type="button" aria-label="Toggle Sort Order">
+                <svg id="cx-sort-dir-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>
+              </button>
+              <div class="sort-menu hidden" id="cx-sort-menu">
+                <button type="button" class="sort-opt active" data-csort="name" data-i18n="cx.sort_name">Name</button>
+                <button type="button" class="sort-opt" data-csort="size" data-i18n="cx.sort_size">Size</button>
+                <button type="button" class="sort-opt" data-csort="date" data-i18n="cx.sort_date">Date</button>
+                <button type="button" class="sort-opt" data-csort="type" data-i18n="cx.sort_type">Type</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="cx-content-area"></div>
+        </div>
+      </div>
+
+      <!-- Storage Pane 2: Analyze (Main Storage Visual Bars, Apps, Large Files) -->
+      <div class="hidden" id="stor-pane-analyze">
+        <div class="card">
+          <div class="seg-group" id="an-sub-seg" style="margin-bottom:10px">
+            <button type="button" class="active" data-ansub="storage" data-i18n="an.main">Main Storage</button>
+            <button type="button" data-ansub="apps" data-i18n="an.apps">Apps</button>
+            <button type="button" data-ansub="large" data-i18n="an.large">Large Files</button>
+          </div>
+
+          <div id="an-storage-wrap">
+            <div class="cx-an-vols" id="an-vol-pills"></div>
+            <div class="cx-crumb-bar" style="margin-top:6px">
+              <button class="cx-mini-ico-btn" id="btn-an-up" type="button" aria-label="Up"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg></button>
+              <div class="cx-an-path" id="an-path-lbl">--</div>
+              <span class="pill accent tnum" id="an-tot-pill">--</span>
+            </div>
+            <div class="detail-list" id="an-storage-list"></div>
+          </div>
+
+          <div class="hidden" id="an-apps-wrap">
+            <div class="search-wrap" style="margin-bottom:8px">
+              <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input type="search" class="search-input" id="an-apps-search" data-i18n-ph="common.search_apps" placeholder="Search apps...">
+            </div>
+            <div class="card-sub tnum" id="an-apps-sub" style="margin-bottom:8px">--</div>
+            <div class="detail-list" id="an-apps-list"></div>
+          </div>
+
+          <div class="hidden" id="an-large-wrap">
+            <div class="card-sub tnum" id="an-large-sub" style="margin-bottom:8px">--</div>
+            <div class="detail-list" id="an-large-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Storage Pane 3: Smart Cleaner (5 SD Maid SE Engines + Scheduler) -->
+      <div class="hidden" id="stor-pane-clean">
+        <div class="card">
+          <div class="card-head" style="margin-bottom:8px">
+            <div>
+              <h3 class="card-title" data-i18n="cln.title">Smart Cleaner</h3>
+              <div class="card-sub tnum" id="cln-last-sub">--</div>
+            </div>
+            <span class="pill ok tnum" id="cln-tot-val">--</span>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:10px">
+            <button type="button" class="secondary-btn" id="btn-cln-scan" style="flex:1" data-i18n="cln.scan">Scan Now</button>
+            <button type="button" class="primary-btn" id="btn-cln-safe" style="flex:1.4" data-i18n="cln.clean_safe">Clean Safe Junk</button>
+          </div>
+          <div class="setting-row" style="border-top:1px solid var(--border);padding-top:10px">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="cln.sched_t">Scheduled Auto-Clean</div>
+              <div class="setting-hint" data-i18n="cln.sched_h">Runs safely when charging, screen off &amp; battery >= 50%</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="chk-clean-sched"><span class="slider"></span></label>
+          </div>
+          <div class="collapse-wrap" id="col-clean-sched">
+            <div class="collapse-inner">
+              <div class="seg-group" id="cln-days-seg" style="margin-top:8px">
+                <button type="button" data-cdays="3">3d</button>
+                <button type="button" data-cdays="7">7d</button>
+                <button type="button" data-cdays="14">14d</button>
+                <button type="button" data-cdays="30">30d</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="cln-engines-list"></div>
+      </div>
+    </div>
+
+    <div class="cx-action-bar hidden" id="cx-action-bar">
+      <button type="button" class="cx-act-btn" id="cx-act-copy">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        <span data-i18n="cx.copy">Copy</span>
+      </button>
+      <button type="button" class="cx-act-btn" id="cx-act-move">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"/><path d="M2 13h10"/><path d="m9 16 3-3-3-3"/></svg>
+        <span data-i18n="cx.move">Move</span>
+      </button>
+      <button type="button" class="cx-act-btn" id="cx-act-rename">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span data-i18n="cx.rename">Rename</span>
+      </button>
+      <button type="button" class="cx-act-btn danger" id="cx-act-del">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+        <span data-i18n="cx.del">Delete</span>
+      </button>
+      <button type="button" class="cx-act-btn" id="cx-act-info">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+        <span data-i18n="cx.info">Info</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Storage App Action Modal -->
+  <div class="modal-backdrop hidden" id="modal-stor-app">
+    <div class="modal-card">
+      <div class="modal-head" style="gap:10px">
+        <div class="row-left" style="min-width:0;flex:1">
+          <div id="sa-icon" class="am-icon-wrap"></div>
+          <div style="min-width:0;flex:1">
+            <strong id="sa-name" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">App</strong>
+            <div class="card-sub" id="sa-pkg">--</div>
+          </div>
+        </div>
+        <button class="icon-btn" id="btn-close-stor-app" type="button" data-i18n-title="common.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <div class="sheet-sec tnum">
+        <div class="about-grid">
+          <div class="about-kv"><small data-i18n="sa.app">APP</small><strong id="sa-app-b">--</strong></div>
+          <div class="about-kv"><small data-i18n="sa.data">DATA</small><strong id="sa-data-b">--</strong></div>
+          <div class="about-kv"><small data-i18n="sa.cache">CACHE</small><strong id="sa-cache-b">--</strong></div>
+          <div class="about-kv"><small data-i18n="sa.total">TOTAL</small><strong id="sa-tot-b">--</strong></div>
+        </div>
+      </div>
+      <div class="sheet-sec cx-sa-acts">
+        <button type="button" class="secondary-btn hidden" id="btn-sa-data" data-i18n="sa.open_data">Open Data Folder</button>
+        <button type="button" class="secondary-btn" id="btn-sa-cache" data-i18n="sa.clear_cache">Clear Cache</button>
+        <button type="button" class="secondary-btn" id="btn-sa-freeze" data-i18n="sa.freeze">Freeze / Unfreeze</button>
+        <button type="button" class="secondary-btn" id="btn-sa-stop" data-i18n="sa.force_stop">Force Stop</button>
+        <button type="button" class="primary-btn" id="btn-sa-export" data-i18n="sa.export_apk">Export APK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Guard App Control Detail Modal -->
+  <div class="modal-backdrop hidden" id="modal-guard-app">
+    <div class="modal-card">
+      <div class="modal-head" style="gap:10px">
+        <div class="row-left" style="min-width:0;flex:1">
+          <div id="mg-icon" class="am-icon-wrap"></div>
+          <div style="min-width:0;flex:1">
+            <strong id="mg-name" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">App</strong>
+            <div class="card-sub" id="mg-pkg">--</div>
+          </div>
+        </div>
+        <button class="icon-btn" id="btn-close-guard-app" type="button" data-i18n-title="common.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <div class="result-banner warn hidden" id="mg-prot-note" style="margin-bottom:8px" data-i18n="guard.prot_note">Protected system component — auto-start &amp; disable locked for safety</div>
+      <div class="sheet-sec">
+        <div class="setting-row">
+          <div class="setting-info"><div class="setting-name" data-i18n="guard.op_boot">Block Auto-Start (Boot)</div></div>
+          <label class="switch"><input type="checkbox" id="chk-mg-boot"><span class="slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><div class="setting-name" data-i18n="guard.op_bg">Allow Background Run</div></div>
+          <label class="switch"><input type="checkbox" id="chk-mg-bg"><span class="slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><div class="setting-name" data-i18n="guard.op_clip">Allow Clipboard Read</div></div>
+          <label class="switch"><input type="checkbox" id="chk-mg-clip"><span class="slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><div class="setting-name" data-i18n="guard.op_loc">Allow Location</div></div>
+          <label class="switch"><input type="checkbox" id="chk-mg-loc"><span class="slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><div class="setting-name" data-i18n="guard.op_wake">Allow Wake Locks</div></div>
+          <label class="switch"><input type="checkbox" id="chk-mg-wake"><span class="slider"></span></label>
+        </div>
+        <button type="button" class="secondary-btn" id="btn-mg-debloat" style="width:100%;margin-top:10px">--</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CX File Info / Rename / New Folder / Delete Confirm Modal -->
+  <div class="modal-backdrop hidden" id="fx-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong id="fx-modal-title">Properties</strong>
+        <button class="icon-btn" id="btn-close-fx" type="button" data-i18n-title="common.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <div id="fx-modal-body"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

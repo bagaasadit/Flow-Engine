@@ -1,0 +1,474 @@
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.List;
+import java.util.regex.Pattern;
+
+/**
+ * Pure-reflection PackageManager helper compiled into flow_notify.dex.
+ * Extracts real localized Android app labels and 96x96 adaptive-rounded PNG icons
+ * via app_process64 without requiring QUERY_ALL_PACKAGES in the Companion APK.
+ */
+public class FlowAppMeta {
+    private static final int ICON_PX = 96;
+    private static final int FLAG_SYSTEM = 1;
+    private static final int FLAG_UPDATED_SYSTEM_APP = 1 << 7;
+    private static final Pattern SAFE_PKG = Pattern.compile("^[A-Za-z0-9._]+$");
+
+    private static Object sPm;
+    private static Class<?> sAiCls;
+    private static Class<?> sBmpCls;
+    private static Class<?> sCfgCls;
+    private static Object sArgb8888;
+    private static Object sPngFmt;
+    private static Object sJpegFmt;
+    private static Class<?> sCvCls;
+    private static Class<?> sPathCls;
+    private static Class<?> sRectFCls;
+    private static Object sDirCw;
+    private static Class<?> sAdaptiveCls;
+    private static Class<?> sDrawableCls;
+    private static Method sLoadLabel;
+    private static Method sGetAppLabel;
+    private static Method sLoadIcon;
+    private static Method sGetAppIcon;
+
+    private static void initReflection() throws Exception {
+        try {
+            Class<?> looperCls = Class.forName("android.os.Looper");
+            Object mainLooper = looperCls.getMethod("getMainLooper").invoke(null);
+            if (mainLooper == null) {
+                looperCls.getMethod("prepareMainLooper").invoke(null);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        Class<?> atCls = Class.forName("android.app.ActivityThread");
+        Object at = null;
+        try {
+            at = atCls.getMethod("systemMain").invoke(null);
+        } catch (Throwable e) {
+            at = atCls.getMethod("currentActivityThread").invoke(null);
+        }
+        if (at == null) {
+            throw new IllegalStateException("ActivityThread unavailable");
+        }
+        Object ctx = atCls.getMethod("getSystemContext").invoke(at);
+        if (ctx == null) {
+            throw new IllegalStateException("SystemContext unavailable");
+        }
+        sPm = ctx.getClass().getMethod("getPackageManager").invoke(ctx);
+        if (sPm == null) {
+            throw new IllegalStateException("PackageManager unavailable");
+        }
+
+        Class<?> pmCls = sPm.getClass();
+        sAiCls = Class.forName("android.content.pm.ApplicationInfo");
+        sBmpCls = Class.forName("android.graphics.Bitmap");
+        sCfgCls = Class.forName("android.graphics.Bitmap$Config");
+        sArgb8888 = sCfgCls.getField("ARGB_8888").get(null);
+        Class<?> fmtCls = Class.forName("android.graphics.Bitmap$CompressFormat");
+        sPngFmt = fmtCls.getField("PNG").get(null);
+        sJpegFmt = fmtCls.getField("JPEG").get(null);
+        sCvCls = Class.forName("android.graphics.Canvas");
+        sPathCls = Class.forName("android.graphics.Path");
+        sRectFCls = Class.forName("android.graphics.RectF");
+        Class<?> dirCls = Class.forName("android.graphics.Path$Direction");
+        sDirCw = dirCls.getField("CW").get(null);
+        sDrawableCls = Class.forName("android.graphics.drawable.Drawable");
+        try {
+            sAdaptiveCls = Class.forName("android.graphics.drawable.AdaptiveIconDrawable");
+        } catch (Throwable ignored) {
+            sAdaptiveCls = null;
+        }
+
+        Class<?> pmBaseCls = Class.forName("android.content.pm.PackageManager");
+        sLoadLabel = sAiCls.getMethod("loadLabel", pmBaseCls);
+        sGetAppLabel = pmCls.getMethod("getApplicationLabel", sAiCls);
+        sLoadIcon = sAiCls.getMethod("loadIcon", pmBaseCls);
+        sGetAppIcon = pmCls.getMethod("getApplicationIcon", sAiCls);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> getInstalledApps() throws Exception {
+        Class<?> pmCls = sPm.getClass();
+        try {
+            Class<?> flagsCls = Class.forName("android.content.pm.PackageManager$ApplicationInfoFlags");
+            Object flagsObj = flagsCls.getMethod("of", long.class).invoke(null, Long.valueOf(0L));
+            Method m = pmCls.getMethod("getInstalledApplications", flagsCls);
+            return (List<Object>) m.invoke(sPm, flagsObj);
+        } catch (Throwable ignored) {
+        }
+        Method m = pmCls.getMethod("getInstalledApplications", int.class);
+        return (List<Object>) m.invoke(sPm, Integer.valueOf(0));
+    }
+
+    private static Object getAppInfo(String pkg) throws Exception {
+        Class<?> pmCls = sPm.getClass();
+        try {
+            Class<?> flagsCls = Class.forName("android.content.pm.PackageManager$ApplicationInfoFlags");
+            Object flagsObj = flagsCls.getMethod("of", long.class).invoke(null, Long.valueOf(0L));
+            Method m = pmCls.getMethod("getApplicationInfo", String.class, flagsCls);
+            return m.invoke(sPm, pkg, flagsObj);
+        } catch (Throwable ignored) {
+        }
+        Method m = pmCls.getMethod("getApplicationInfo", String.class, int.class);
+        return m.invoke(sPm, pkg, Integer.valueOf(0));
+    }
+
+    private static boolean isValidPkg(String pkg) {
+        if (pkg == null || pkg.isEmpty() || pkg.length() > 160) return false;
+        if (pkg.contains("..")) return false;
+        return SAFE_PKG.matcher(pkg).matches();
+    }
+
+    private static String getStrField(Object obj, String name) {
+        try {
+            Field f = obj.getClass().getField(name);
+            Object v = f.get(obj);
+            return (v != null) ? v.toString() : "";
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private static int getIntField(Object obj, String name) {
+        try {
+            Field f = obj.getClass().getField(name);
+            return f.getInt(obj);
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+
+    private static String resolveLabel(Object ai, String pkg) {
+        try {
+            Object cs = sGetAppLabel.invoke(sPm, ai);
+            if (cs != null) {
+                String s = cs.toString().trim();
+                if (!s.isEmpty() && !s.equals(pkg)) return s;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object cs = sLoadLabel.invoke(ai, sPm);
+            if (cs != null) {
+                String s = cs.toString().trim();
+                if (!s.isEmpty() && !s.equals(pkg)) return s;
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static String jsonEscape(String s) {
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\') sb.append("\\\\");
+            else if (c == '"') sb.append("\\\"");
+            else if (c == '\b') sb.append("\\b");
+            else if (c == '\f') sb.append("\\f");
+            else if (c == '\n') sb.append("\\n");
+            else if (c == '\r') sb.append("\\r");
+            else if (c == '\t') sb.append("\\t");
+            else if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+            else sb.append(c);
+        }
+        sb.append('"');
+        return sb.toString();
+    }
+
+    private static void atomicWriteBytes(File dst, byte[] data) throws Exception {
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        File tmp = new File(dst.getAbsolutePath() + ".tmp." + System.nanoTime());
+        FileOutputStream fos = new FileOutputStream(tmp);
+        try {
+            fos.write(data);
+            fos.flush();
+        } finally {
+            fos.close();
+        }
+        tmp.setReadable(true, false);
+        if (!tmp.renameTo(dst)) {
+            tmp.delete();
+            throw new IllegalStateException("rename failed: " + dst);
+        }
+    }
+
+    private static boolean renderIconToPng(Object ai, File outFile) {
+        Object bmp = null;
+        try {
+            Object drawable = null;
+            try {
+                drawable = sGetAppIcon.invoke(sPm, ai);
+            } catch (Throwable ignored) {
+            }
+            if (drawable == null) {
+                drawable = sLoadIcon.invoke(ai, sPm);
+            }
+            if (drawable == null) return false;
+
+            bmp = sBmpCls.getMethod("createBitmap", int.class, int.class, sCfgCls)
+                    .invoke(null, Integer.valueOf(ICON_PX), Integer.valueOf(ICON_PX), sArgb8888);
+            Object canvas = sCvCls.getConstructor(sBmpCls).newInstance(bmp);
+
+            if (sAdaptiveCls != null && sAdaptiveCls.isInstance(drawable)) {
+                Object path = sPathCls.getConstructor().newInstance();
+                Object rect = sRectFCls.getConstructor(float.class, float.class, float.class, float.class)
+                        .newInstance(Float.valueOf(0f), Float.valueOf(0f),
+                                Float.valueOf((float) ICON_PX), Float.valueOf((float) ICON_PX));
+                sPathCls.getMethod("addRoundRect", sRectFCls, float.class, float.class,
+                                Class.forName("android.graphics.Path$Direction"))
+                        .invoke(path, rect, Float.valueOf(22f), Float.valueOf(22f), sDirCw);
+                sCvCls.getMethod("clipPath", sPathCls).invoke(canvas, path);
+            }
+
+            sDrawableCls.getMethod("setBounds", int.class, int.class, int.class, int.class)
+                    .invoke(drawable, Integer.valueOf(0), Integer.valueOf(0),
+                            Integer.valueOf(ICON_PX), Integer.valueOf(ICON_PX));
+            sDrawableCls.getMethod("draw", sCvCls).invoke(drawable, canvas);
+
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(8192);
+            Boolean ok = (Boolean) sBmpCls.getMethod("compress",
+                            Class.forName("android.graphics.Bitmap$CompressFormat"),
+                            int.class, OutputStream.class)
+                    .invoke(bmp, sPngFmt, Integer.valueOf(90), baos);
+            if (ok != null && ok.booleanValue() && baos.size() > 64) {
+                atomicWriteBytes(outFile, baos.toByteArray());
+                return true;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (bmp != null) {
+                try {
+                    sBmpCls.getMethod("recycle").invoke(bmp);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void doSync(String labelsPath, String iconsDirPath) throws Exception {
+        List<Object> apps = getInstalledApps();
+        File iconsDir = (iconsDirPath != null && !iconsDirPath.isEmpty()) ? new File(iconsDirPath) : null;
+        if (iconsDir != null && !iconsDir.exists()) iconsDir.mkdirs();
+
+        StringBuilder json = new StringBuilder(16384);
+        json.append('{');
+        boolean first = true;
+        int labelCnt = 0;
+        int iconDone = 0;
+
+        for (int i = 0; i < apps.size(); i++) {
+            Object ai = apps.get(i);
+            String pkg = getStrField(ai, "packageName");
+            if (!isValidPkg(pkg)) continue;
+
+            String lbl = resolveLabel(ai, pkg);
+            if (!lbl.isEmpty()) {
+                if (!first) json.append(',');
+                first = false;
+                json.append(jsonEscape(pkg)).append(':').append(jsonEscape(lbl));
+                labelCnt++;
+            }
+
+            if (iconsDir != null) {
+                int flags = getIntField(ai, "flags");
+                boolean isUserOrUpdated = ((flags & FLAG_SYSTEM) == 0) || ((flags & FLAG_UPDATED_SYSTEM_APP) != 0);
+                if (isUserOrUpdated) {
+                    File dst = new File(iconsDir, pkg + ".png");
+                    String srcPath = getStrField(ai, "publicSourceDir");
+                    if (srcPath.isEmpty()) srcPath = getStrField(ai, "sourceDir");
+                    long apkMtime = (!srcPath.isEmpty()) ? new File(srcPath).lastModified() : 0L;
+                    boolean needRender = !dst.isFile() || dst.length() < 100
+                            || (apkMtime > 0 && dst.lastModified() < apkMtime);
+                    if (needRender) {
+                        if (renderIconToPng(ai, dst)) iconDone++;
+                    }
+                }
+            }
+        }
+        json.append('}');
+
+        atomicWriteBytes(new File(labelsPath), json.toString().getBytes("UTF-8"));
+        System.out.println("{\"ok\":true,\"labels\":" + labelCnt + ",\"icons_rendered\":" + iconDone + "}");
+    }
+
+    private static void doSingleIcon(String pkg, String outPath) throws Exception {
+        if (!isValidPkg(pkg)) {
+            System.err.println("invalid_pkg");
+            System.exit(2);
+        }
+        Object ai = getAppInfo(pkg);
+        if (ai == null || !renderIconToPng(ai, new File(outPath))) {
+            System.err.println("icon_failed");
+            System.exit(1);
+        }
+        System.out.println("{\"ok\":true}");
+    }
+
+    private static Object getArchiveInfo(String apkPath) throws Exception {
+        Class<?> pmCls = sPm.getClass();
+        try {
+            Class<?> flagsCls = Class.forName("android.content.pm.PackageManager$PackageInfoFlags");
+            Object flagsObj = flagsCls.getMethod("of", long.class).invoke(null, Long.valueOf(0L));
+            Method m = pmCls.getMethod("getPackageArchiveInfo", String.class, flagsCls);
+            return m.invoke(sPm, apkPath, flagsObj);
+        } catch (Throwable ignored) {
+        }
+        Method m = pmCls.getMethod("getPackageArchiveInfo", String.class, int.class);
+        return m.invoke(sPm, apkPath, Integer.valueOf(0));
+    }
+
+    private static void doApkIcon(String apkPath, String outPath) throws Exception {
+        File apkFile = new File(apkPath);
+        if (!apkFile.isFile()) {
+            System.err.println("apk_not_found");
+            System.exit(1);
+        }
+        Object pi = getArchiveInfo(apkPath);
+        if (pi == null) {
+            System.err.println("bad_apk");
+            System.exit(1);
+        }
+        Object ai = pi.getClass().getField("applicationInfo").get(pi);
+        if (ai == null) {
+            System.err.println("no_app_info");
+            System.exit(1);
+        }
+        try {
+            ai.getClass().getField("sourceDir").set(ai, apkPath);
+            ai.getClass().getField("publicSourceDir").set(ai, apkPath);
+        } catch (Throwable ignored) {
+        }
+        if (!renderIconToPng(ai, new File(outPath))) {
+            System.err.println("apk_icon_failed");
+            System.exit(1);
+        }
+        String pkg = getStrField(pi, "packageName");
+        String ver = getStrField(pi, "versionName");
+        String lbl = resolveLabel(ai, pkg);
+        System.out.println("{\"ok\":true,\"pkg\":" + jsonEscape(pkg) + ",\"label\":" + jsonEscape(lbl) + ",\"ver\":" + jsonEscape(ver) + "}");
+    }
+
+    private static void doThumb(String srcPath, String outPath) throws Exception {
+        File src = new File(srcPath);
+        if (!src.isFile() || src.length() <= 0) {
+            System.err.println("img_not_found");
+            System.exit(1);
+        }
+        Class<?> bfCls = Class.forName("android.graphics.BitmapFactory");
+        Class<?> optsCls = Class.forName("android.graphics.BitmapFactory$Options");
+        Class<?> rectCls = Class.forName("android.graphics.Rect");
+        Class<?> paintCls = Class.forName("android.graphics.Paint");
+
+        Object opts = optsCls.getConstructor().newInstance();
+        optsCls.getField("inJustDecodeBounds").setBoolean(opts, true);
+        bfCls.getMethod("decodeFile", String.class, optsCls).invoke(null, srcPath, opts);
+        int ow = optsCls.getField("outWidth").getInt(opts);
+        int oh = optsCls.getField("outHeight").getInt(opts);
+        if (ow <= 0 || oh <= 0) {
+            System.err.println("bad_image");
+            System.exit(1);
+        }
+
+        int sample = 1;
+        int halfW = ow / 2;
+        int halfH = oh / 2;
+        while ((halfW / sample) >= ICON_PX && (halfH / sample) >= ICON_PX) {
+            sample *= 2;
+        }
+        optsCls.getField("inJustDecodeBounds").setBoolean(opts, false);
+        optsCls.getField("inSampleSize").setInt(opts, sample);
+
+        Object decBmp = null;
+        Object dstBmp = null;
+        try {
+            decBmp = bfCls.getMethod("decodeFile", String.class, optsCls).invoke(null, srcPath, opts);
+            if (decBmp == null) {
+                System.err.println("decode_failed");
+                System.exit(1);
+            }
+            int bw = ((Integer) sBmpCls.getMethod("getWidth").invoke(decBmp)).intValue();
+            int bh = ((Integer) sBmpCls.getMethod("getHeight").invoke(decBmp)).intValue();
+            if (bw <= 0 || bh <= 0) {
+                System.err.println("decode_empty");
+                System.exit(1);
+            }
+
+            int side = Math.min(bw, bh);
+            int sx = (bw - side) / 2;
+            int sy = (bh - side) / 2;
+
+            dstBmp = sBmpCls.getMethod("createBitmap", int.class, int.class, sCfgCls)
+                    .invoke(null, Integer.valueOf(ICON_PX), Integer.valueOf(ICON_PX), sArgb8888);
+            Object canvas = sCvCls.getConstructor(sBmpCls).newInstance(dstBmp);
+            sCvCls.getMethod("drawColor", int.class).invoke(canvas, Integer.valueOf(0xFF181C24));
+
+            Object srcRect = rectCls.getConstructor(int.class, int.class, int.class, int.class)
+                    .newInstance(Integer.valueOf(sx), Integer.valueOf(sy), Integer.valueOf(sx + side), Integer.valueOf(sy + side));
+            Object dstRect = sRectFCls.getConstructor(float.class, float.class, float.class, float.class)
+                    .newInstance(Float.valueOf(0f), Float.valueOf(0f), Float.valueOf((float) ICON_PX), Float.valueOf((float) ICON_PX));
+            Object paint = paintCls.getConstructor(int.class).newInstance(Integer.valueOf(2)); // FILTER_BITMAP_FLAG
+            sCvCls.getMethod("drawBitmap", sBmpCls, rectCls, sRectFCls, paintCls)
+                    .invoke(canvas, decBmp, srcRect, dstRect, paint);
+
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(4096);
+            Boolean ok = (Boolean) sBmpCls.getMethod("compress",
+                            Class.forName("android.graphics.Bitmap$CompressFormat"),
+                            int.class, OutputStream.class)
+                    .invoke(dstBmp, sJpegFmt, Integer.valueOf(78), baos);
+            if (ok == null || !ok.booleanValue() || baos.size() < 64) {
+                System.err.println("compress_failed");
+                System.exit(1);
+            }
+            atomicWriteBytes(new File(outPath), baos.toByteArray());
+            System.out.println("{\"ok\":true,\"w\":" + ow + ",\"h\":" + oh + "}");
+        } finally {
+            if (decBmp != null) {
+                try { sBmpCls.getMethod("recycle").invoke(decBmp); } catch (Throwable ignored) {}
+            }
+            if (dstBmp != null) {
+                try { sBmpCls.getMethod("recycle").invoke(dstBmp); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length < 2) {
+            System.err.println("Usage: FlowAppMeta <sync <labels_json> [icons_dir]|labels <labels_json>|icon <pkg> <out_png>|thumb <src_img> <out_jpg>|apk_icon <apk_path> <out_png>>");
+            System.exit(1);
+        }
+        initReflection();
+        if ("sync".equals(args[0])) {
+            String iconsDir = (args.length >= 3) ? args[2] : "";
+            doSync(args[1], iconsDir);
+            return;
+        }
+        if ("labels".equals(args[0])) {
+            doSync(args[1], "");
+            return;
+        }
+        if ("icon".equals(args[0]) && args.length >= 3) {
+            doSingleIcon(args[1], args[2]);
+            return;
+        }
+        if ("thumb".equals(args[0]) && args.length >= 3) {
+            doThumb(args[1], args[2]);
+            return;
+        }
+        if ("apk_icon".equals(args[0]) && args.length >= 3) {
+            doApkIcon(args[1], args[2]);
+            return;
+        }
+        System.err.println("Unknown command");
+        System.exit(1);
+    }
+}

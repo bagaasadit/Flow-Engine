@@ -1,0 +1,17 @@
+# Private APK & RRO signing keys (NEVER commit)
+tools/keys/
+*.pem
+*.key
+*.der
+*.jks
+*.pk8
+*.p12
+
+# Release zips & compiled artifacts
+Flow-Engine-*.zip
+bin/flow_engined
+bin/flow_notify.dex
+app/FlowEngine.apk
+.tmp_*/
+__pycache__/
+*.pyc

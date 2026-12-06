@@ -1,0 +1,116 @@
+#!/system/bin/sh
+SKIPMOUNT=false
+PROPFILE=false
+POSTFSDATA=true
+LATESTARTSERVICE=true
+
+ui_print "*****************************************"
+ui_print " Flow Engine v2.4.1 — Native & Universal "
+ui_print "*****************************************"
+
+# Architecture check (arm64-v8a / aarch64 binary)
+_arch="${ARCH:-$(uname -m 2>/dev/null)}"
+case "$_arch" in
+    arm64|aarch64) ;;
+    *)
+        abort "! Unsupported architecture '$_arch'. Flow Engine requires arm64 (aarch64)."
+        ;;
+esac
+
+KVER="$(uname -r)"
+_is_flow=0
+case "$KVER" in
+    *Flow*)
+        _is_flow=1
+        ui_print "- Kernel: $KVER (Flow Ecosystem Synced)"
+        ;;
+    *)
+        ui_print "- Kernel: $KVER (Universal Auto-Discovery Mode)"
+        ;;
+esac
+
+# Device & SDK detection
+_is_miatoll=0
+_dev_name=""
+for _prop in ro.product.vendor.device ro.product.device ro.build.product ro.product.system.device; do
+    _dev="$(getprop "$_prop" 2>/dev/null | tr 'A-Z' 'a-z' | tr -d '\r\n')"
+    [ -z "$_dev_name" ] && [ -n "$_dev" ] && _dev_name="$_dev"
+    case "$_dev" in
+        curtana|curtana_*|joyeuse|joyeuse_*|excalibur|excalibur_*|gram|gram_*|miatoll)
+            _is_miatoll=1
+            break
+            ;;
+    esac
+done
+
+_sdk="${API:-$(getprop ro.build.version.sdk 2>/dev/null | tr -d '\r\n')}"
+case "$_sdk" in
+    ''|*[!0-9]*) _sdk=0 ;;
+esac
+
+ui_print "- Initializing persistent config directory..."
+DATA_ROOT="/data/adb/flow_engine"
+mkdir -p "$DATA_ROOT/data" "$DATA_ROOT/run"
+
+if [ ! -f "$DATA_ROOT/config.conf" ]; then
+    cp -f "$MODPATH/config/default.conf" "$DATA_ROOT/config.conf"
+    if [ "$_is_miatoll" = "0" ] && [ "$_is_flow" = "0" ]; then
+        # Preserve stock ROM UX/handover behavior by default on non-miatoll devices
+        sed -e 's/^mobile_data_always_on=.*/mobile_data_always_on=1/' \
+            -e 's/^disable_blurs=.*/disable_blurs=0/' \
+            -e 's/^app_freezer=.*/app_freezer=1/' \
+            "$DATA_ROOT/config.conf" > "$DATA_ROOT/config.conf.tmp" && mv -f "$DATA_ROOT/config.conf.tmp" "$DATA_ROOT/config.conf"
+        ui_print "- Created universal non-destructive config: $DATA_ROOT/config.conf"
+    else
+        ui_print "- Created Flow config: $DATA_ROOT/config.conf"
+    fi
+else
+    ui_print "- Preserved existing config"
+fi
+
+if [ ! -f "$DATA_ROOT/gamelist.txt" ]; then
+    cp -f "$MODPATH/config/gamelist_default.txt" "$DATA_ROOT/gamelist.txt"
+    ui_print "- Created default game list: $DATA_ROOT/gamelist.txt"
+else
+    ui_print "- Preserved existing game list"
+fi
+
+if [ ! -f "$DATA_ROOT/hibernatelist.txt" ]; then
+    printf '# Flow Hibernator App List (one package per line)\n' > "$DATA_ROOT/hibernatelist.txt"
+    chmod 644 "$DATA_ROOT/hibernatelist.txt"
+    ui_print "- Created default hibernate list: $DATA_ROOT/hibernatelist.txt"
+else
+    ui_print "- Preserved existing hibernate list"
+fi
+
+# Gate RRO overlays to SDK >= 30 with /product/overlay present
+if [ "$_sdk" -gt 0 ] && [ "$_sdk" -lt 30 ]; then
+    ui_print "- Android SDK $_sdk < 30: removing RRO overlays cleanly"
+    rm -rf "$MODPATH/system/product/overlay"
+elif [ ! -d /product/overlay ]; then
+    ui_print "- /product/overlay missing: skipping RRO overlays"
+    rm -rf "$MODPATH/system/product/overlay"
+fi
+rmdir "$MODPATH/system/product" 2>/dev/null || true
+
+# Gate miatoll-specific PowerHAL config strictly to verified miatoll devices
+if [ "$_is_miatoll" = "1" ] && [ -f /vendor/etc/powerhint.json ] && [ -f "$MODPATH/payloads/miatoll/powerhint.json" ]; then
+    ui_print "- Device: ${_dev_name:-miatoll} -> installing calibrated PowerHAL config"
+    mkdir -p "$MODPATH/system/vendor/etc"
+    cp -f "$MODPATH/payloads/miatoll/powerhint.json" "$MODPATH/system/vendor/etc/powerhint.json"
+else
+    ui_print "- Skipping miatoll-only PowerHAL overlay (preserving ROM powerhint.json)"
+fi
+
+ui_print "- Setting permissions..."
+set_perm_recursive "$MODPATH" 0 0 0755 0644
+set_perm "$MODPATH/bin/flow_engined" 0 0 0755
+set_perm "$MODPATH/bin/flow_ctl.sh" 0 0 0755
+set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
+set_perm "$MODPATH/service.sh" 0 0 0755
+set_perm "$MODPATH/action.sh" 0 0 0755
+set_perm "$MODPATH/uninstall.sh" 0 0 0755
+[ -f "$MODPATH/app/FlowEngine.apk" ] && set_perm "$MODPATH/app/FlowEngine.apk" 0 0 0644
+[ -f "$MODPATH/system/vendor/etc/powerhint.json" ] && chcon u:object_r:vendor_configs_file:s0 "$MODPATH/system/vendor/etc/powerhint.json" 2>/dev/null || true
+
+ui_print "- Done! Reboot once, then open the Flow Engine app (or add Quick Settings tiles / use Root Manager WebUI)."
