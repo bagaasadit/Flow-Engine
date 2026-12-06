@@ -49,6 +49,14 @@ public class FlowAlertReceiver extends BroadcastReceiver {
         nm.createNotificationChannel(ch);
     }
 
+    public static void ensureAllChannels(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        ensureChannel(nm, CH_CHARGE, "Charging Alerts");
+        ensureChannel(nm, CH_TEMP, "Thermal Alerts");
+    }
+
     private static PendingIntent buildClickIntent(Context ctx, int reqCode, String tab) {
         Intent i = new Intent(ctx, MainActivity.class);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -105,12 +113,12 @@ public class FlowAlertReceiver extends BroadcastReceiver {
 
         if (Build.VERSION.SDK_INT >= 33) {
             if (context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
-                setResultCode(0);
+                setResultCode(2);
                 return;
             }
         }
         if (!nm.areNotificationsEnabled()) {
-            setResultCode(0);
+            setResultCode(2);
             return;
         }
 

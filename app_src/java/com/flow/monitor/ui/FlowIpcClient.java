@@ -96,7 +96,7 @@ public final class FlowIpcClient {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(2500);
-                conn.setReadTimeout(30000);
+                conn.setReadTimeout(60000);
                 conn.setUseCaches(false);
                 conn.setRequestProperty("X-Flow-Token", token);
 
@@ -183,7 +183,7 @@ public final class FlowIpcClient {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(2500);
-                conn.setReadTimeout(10000);
+                conn.setReadTimeout(15000);
                 conn.setUseCaches(false);
                 conn.setRequestProperty("X-Flow-Token", token);
 
@@ -230,6 +230,7 @@ public final class FlowIpcClient {
 
     private static String requestWithRetry(Context ctx, String method, String path, String jsonBody, boolean retriedArg) {
         final int maxBytes = 16 * 1024 * 1024;
+        final boolean allowNetRetry = "GET".equalsIgnoreCase(method);
         Exception lastErr = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             boolean retried = retriedArg || (attempt > 0);
@@ -254,19 +255,23 @@ public final class FlowIpcClient {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod(method != null ? method : "GET");
                 conn.setConnectTimeout(2500);
-                int readTimeout = 15000;
-                if (safePath.startsWith("/api/clean/")
-                        || safePath.startsWith("/api/storage/apps")
+                int readTimeout = 20000;
+                if (safePath.startsWith("/api/clean/") || safePath.indexOf("/api/ctl") >= 0) {
+                    readTimeout = 125000;
+                } else if (safePath.indexOf("/api/files/op") >= 0) {
+                    readTimeout = 95000;
+                } else if (safePath.startsWith("/api/storage/")
                         || safePath.startsWith("/api/appctrl/")
-                        || safePath.indexOf("/api/files/op") >= 0
-                        || safePath.indexOf("/api/ctl") >= 0) {
-                    readTimeout = 90000;
-                } else if (safePath.indexOf("/api/battery_details") >= 0
-                        || safePath.indexOf("/api/storage/breakdown") >= 0
+                        || safePath.startsWith("/api/files/list")
+                        || safePath.startsWith("/api/hib/")
+                        || safePath.startsWith("/api/apps")
+                        || safePath.startsWith("/api/game/")
+                        || safePath.startsWith("/api/doze/")
+                        || safePath.indexOf("/api/battery_details") >= 0
                         || safePath.indexOf("/api/app/meta") >= 0
                         || safePath.indexOf("/api/firewall/") >= 0
                         || safePath.indexOf("/api/adblock/") >= 0) {
-                    readTimeout = 30000;
+                    readTimeout = 45000;
                 }
                 conn.setReadTimeout(readTimeout);
                 conn.setUseCaches(false);
@@ -308,7 +313,7 @@ public final class FlowIpcClient {
                 return new String(baos.toByteArray(), "UTF-8");
             } catch (Exception e) {
                 lastErr = e;
-                if (!retried && isRetryableNetErr(e)) {
+                if (!retried && allowNetRetry && isRetryableNetErr(e)) {
                     continue;
                 }
                 break;

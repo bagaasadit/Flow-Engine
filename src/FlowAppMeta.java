@@ -1,11 +1,19 @@
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Pure-reflection PackageManager helper compiled into flow_notify.dex.
@@ -121,7 +129,7 @@ public class FlowAppMeta {
 
     private static boolean isValidPkg(String pkg) {
         if (pkg == null || pkg.isEmpty() || pkg.length() > 160) return false;
-        if (pkg.contains("..")) return false;
+        if (pkg.contains("..") || pkg.startsWith(".") || pkg.endsWith(".") || !pkg.contains(".")) return false;
         return SAFE_PKG.matcher(pkg).matches();
     }
 
@@ -323,7 +331,13 @@ public class FlowAppMeta {
             System.err.println("invalid_pkg");
             System.exit(2);
         }
-        Object ai = getAppInfo(pkg);
+        Object ai = null;
+        try {
+            ai = getAppInfo(pkg);
+        } catch (Throwable ignored) {
+            System.err.println("icon_not_found");
+            System.exit(1);
+        }
         if (ai == null || !renderIconToPng(ai, new File(outPath))) {
             System.err.println("icon_failed");
             System.exit(1);
@@ -486,34 +500,175 @@ public class FlowAppMeta {
         }
     }
 
-    public static void main(String[] args) throws Exception {
-        if (args.length < 2) {
-            System.err.println("Usage: FlowAppMeta <sync <labels_json> [icons_dir]|labels <labels_json>|icon <pkg> <out_png>|thumb <src_img> <out_jpg>|apk_icon <apk_path> <out_png>>");
+    private static void doDownload(String urlStr, String outPath) throws Exception {
+        if (urlStr == null || (!urlStr.startsWith("https://") && !urlStr.startsWith("http://"))) {
+            System.err.println("invalid_url");
             System.exit(1);
         }
-        initReflection();
-        if ("sync".equals(args[0])) {
-            String iconsDir = (args.length >= 3) ? args[2] : "";
-            doSync(args[1], iconsDir);
-            return;
+        File outFile = new File(outPath);
+        File parent = outFile.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        File tmpFile = new File(parent, "." + outFile.getName() + ".tmp." + System.nanoTime());
+
+        String curUrl = urlStr;
+        HttpURLConnection conn = null;
+        try {
+            for (int hop = 0; hop < 5; hop++) {
+                URL u = new URL(curUrl);
+                conn = (HttpURLConnection) u.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(45000);
+                conn.setRequestProperty("User-Agent", "FlowEngine/2.5.1");
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.isEmpty()) {
+                        System.err.println("empty_redirect");
+                        System.exit(1);
+                    }
+                    curUrl = new URL(u, loc).toString();
+                    if (!curUrl.startsWith("https://") && !curUrl.startsWith("http://")) {
+                        System.err.println("invalid_redirect");
+                        System.exit(1);
+                    }
+                    continue;
+                }
+                if (code != 200) {
+                    System.err.println("http_" + code);
+                    System.exit(1);
+                }
+                break;
+            }
+            if (conn == null) {
+                System.err.println("too_many_redirects");
+                System.exit(1);
+            }
+            long total = 0L;
+            final long maxBytes = 25L * 1024L * 1024L;
+            try (InputStream in = new BufferedInputStream(conn.getInputStream(), 16384);
+                 FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    total += n;
+                    if (total > maxBytes) {
+                        throw new IllegalStateException("download_too_large");
+                    }
+                    fos.write(buf, 0, n);
+                }
+                fos.getFD().sync();
+            }
+            if (total <= 0L) {
+                throw new IllegalStateException("empty_download");
+            }
+            if (!tmpFile.renameTo(outFile)) {
+                throw new IllegalStateException("rename_failed");
+            }
+            System.out.println("{\"ok\":true,\"bytes\":" + total + "}");
+        } catch (Throwable t) {
+            if (tmpFile.exists()) tmpFile.delete();
+            throw t;
+        } finally {
+            if (conn != null) conn.disconnect();
         }
-        if ("labels".equals(args[0])) {
-            doSync(args[1], "");
-            return;
+    }
+
+    private static void doZipSplits(String outPath, String[] args) throws Exception {
+        File outFile = new File(outPath);
+        File parent = outFile.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        File tmpFile = new File(parent, "." + outFile.getName() + ".tmp." + System.nanoTime());
+
+        byte[] buf = new byte[65536];
+        int count = 0;
+        try {
+            try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(tmpFile))) {
+                for (int i = 2; i < args.length; i++) {
+                    File src = new File(args[i]);
+                    if (!src.isFile() || !src.canRead()) continue;
+                    String entryName = src.getName();
+                    if (entryName.isEmpty()) entryName = "split_" + i + ".apk";
+                    long sz = src.length();
+                    CRC32 crc = new CRC32();
+                    try (FileInputStream fis = new FileInputStream(src)) {
+                        int r;
+                        while ((r = fis.read(buf)) != -1) {
+                            crc.update(buf, 0, r);
+                        }
+                    }
+                    ZipEntry ze = new ZipEntry(entryName);
+                    ze.setMethod(ZipEntry.STORED);
+                    ze.setSize(sz);
+                    ze.setCompressedSize(sz);
+                    ze.setCrc(crc.getValue());
+                    zos.putNextEntry(ze);
+                    try (FileInputStream fis = new FileInputStream(src)) {
+                        int r;
+                        while ((r = fis.read(buf)) != -1) {
+                            zos.write(buf, 0, r);
+                        }
+                    }
+                    zos.closeEntry();
+                    count++;
+                }
+            }
+            if (count <= 0) {
+                throw new IllegalStateException("no_splits_packed");
+            }
+            if (!tmpFile.renameTo(outFile)) {
+                throw new IllegalStateException("rename_failed");
+            }
+            System.out.println("{\"ok\":true,\"entries\":" + count + "}");
+        } catch (Throwable t) {
+            if (tmpFile.exists()) tmpFile.delete();
+            throw t;
         }
-        if ("icon".equals(args[0]) && args.length >= 3) {
-            doSingleIcon(args[1], args[2]);
-            return;
+    }
+
+    public static void main(String[] args) {
+        try {
+            if (args.length < 2) {
+                System.err.println("Usage: FlowAppMeta <sync <labels_json> [icons_dir]|labels <labels_json>|icon <pkg> <out_png>|thumb <src_img> <out_jpg>|apk_icon <apk_path> <out_png>|download <url> <out_path>|zip_splits <out_apks> <apk1> ...>");
+                System.exit(1);
+            }
+            if ("download".equals(args[0]) && args.length >= 3) {
+                doDownload(args[1], args[2]);
+                return;
+            }
+            if ("zip_splits".equals(args[0]) && args.length >= 3) {
+                doZipSplits(args[1], args);
+                return;
+            }
+            initReflection();
+            if ("sync".equals(args[0])) {
+                String iconsDir = (args.length >= 3) ? args[2] : "";
+                doSync(args[1], iconsDir);
+                return;
+            }
+            if ("labels".equals(args[0])) {
+                doSync(args[1], "");
+                return;
+            }
+            if ("icon".equals(args[0]) && args.length >= 3) {
+                doSingleIcon(args[1], args[2]);
+                return;
+            }
+            if ("thumb".equals(args[0]) && args.length >= 3) {
+                doThumb(args[1], args[2]);
+                return;
+            }
+            if ("apk_icon".equals(args[0]) && args.length >= 3) {
+                doApkIcon(args[1], args[2]);
+                return;
+            }
+            System.err.println("Unknown command");
+            System.exit(1);
+        } catch (Throwable t) {
+            System.err.println("err:" + t.getClass().getSimpleName());
+            System.exit(1);
         }
-        if ("thumb".equals(args[0]) && args.length >= 3) {
-            doThumb(args[1], args[2]);
-            return;
-        }
-        if ("apk_icon".equals(args[0]) && args.length >= 3) {
-            doApkIcon(args[1], args[2]);
-            return;
-        }
-        System.err.println("Unknown command");
-        System.exit(1);
     }
 }

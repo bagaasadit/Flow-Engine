@@ -78,8 +78,15 @@
   let anVolRoot = "/storage/emulated/0";
   let anPath = "/storage/emulated/0";
   let anAppsCache = null;
+  let anReqSeq = 0;
   let cleanScanCache = null;
   let clnScanErr = false;
+  let cleanInFlight = false;
+  let cleanScanSeq = 0;
+  let openFileInFlight = false;
+  let fxOpInFlight = false;
+  let refreshCxInFlight = false;
+  let lastVisStateRefreshTs = 0;
   const clnOpen = { cache: true, corpses: false, system: false, dup: false, unused: false };
   const clnDeselected = { cache: new Set(), corpses: new Set(), system: new Set(), dup: new Set() };
   let guardFwCache = null;
@@ -309,10 +316,22 @@
       }
       const cleanPath = String(path || "").split("?")[0];
       let timeoutMs = 25000;
-      if (cleanPath.startsWith("/api/clean/") || cleanPath.startsWith("/api/storage/apps") || cleanPath.startsWith("/api/appctrl/")) timeoutMs = 90000;
-      else if (cleanPath === "/api/files/op") timeoutMs = 65000;
-      else if (cleanPath === "/api/ctl") timeoutMs = (bodyObj && (bodyObj.cmd === "maintenance" || bodyObj.cmd === "adblock_update")) ? 120000 : 95000;
-      else if (cleanPath === "/api/storage/breakdown" || cleanPath === "/api/app/meta" || cleanPath.startsWith("/api/firewall/") || cleanPath.startsWith("/api/adblock/")) timeoutMs = 35000;
+      if (cleanPath.startsWith("/api/clean/") || cleanPath === "/api/ctl") timeoutMs = 130000;
+      else if (cleanPath === "/api/files/op") timeoutMs = 100000;
+      else if (
+        cleanPath.startsWith("/api/storage/") ||
+        cleanPath.startsWith("/api/files/") ||
+        cleanPath === "/api/app/meta" ||
+        cleanPath.startsWith("/api/appctrl/") ||
+        cleanPath.startsWith("/api/firewall/") ||
+        cleanPath.startsWith("/api/adblock/") ||
+        cleanPath === "/api/apps" ||
+        cleanPath === "/api/battery_details" ||
+        cleanPath.startsWith("/api/mem") ||
+        cleanPath.startsWith("/api/hib") ||
+        cleanPath.startsWith("/api/game") ||
+        cleanPath.startsWith("/api/doze")
+      ) timeoutMs = 50000;
       const id = "cb_" + (cbSeq++);
       const timer = setTimeout(() => {
         if (pendingCbs.has(id)) {
@@ -485,7 +504,7 @@
           pendingCbs.delete(id);
           resolve({ ok: false, err: "timeout" });
         }
-      }, 35000);
+      }, 65000);
       pendingCbs.set(id, (res) => {
         clearTimeout(timer);
         resolve(res);
@@ -504,7 +523,7 @@
     const r = await ctl("set_conf", key, val);
     if (!r || !r.ok) {
       showToast(t("toast.save_failed"));
-    } else if (lastStateData && lastStateData.config) {
+    } else if (lastStateData && lastStateData.ok && lastStateData.config) {
       lastStateData.config[key] = r.value !== undefined ? r.value : val;
       try { localStorage.setItem(CACHE_KEY_INIT, JSON.stringify(lastStateData)); } catch (e) {}
     }
@@ -753,9 +772,17 @@
   }
 
   window.__flowHandleBack = function () {
+    for (const sid of ["drain-sort-menu", "cx-sort-menu"]) {
+      const sm = $(sid);
+      if (sm && !sm.classList.contains("hidden")) {
+        sm.classList.add("hidden");
+        return "handled";
+      }
+    }
     for (const mid of ["modal-guard-app", "modal-stor-app", "fx-modal", "app-modal", "bypass-modal", "settings-modal"]) {
       const m = $(mid);
       if (m && !m.classList.contains("hidden")) {
+        if (mid === "fx-modal" && fxOpInFlight) return "handled";
         m.classList.add("hidden");
         return "handled";
       }
@@ -850,7 +877,10 @@
         lastTelData.usb_online = curUsb;
         renderTelemetry(lastTelData);
       }
-      if (usbTransition) loadAndRenderTelemetry();
+      if (usbTransition) {
+        loadAndRenderTelemetry();
+        apiGet("/api/state").then((st) => { if (st && st.ok) applyState(st); }).catch(() => {});
+      }
     }
 
     if (live.daemon_pid > 0) {
@@ -1208,14 +1238,14 @@
       }
     }
 
-    setText("hero-ver-badge", d.version || "v2.5.0");
+    setText("hero-ver-badge", d.version || "v2.5.1");
     setText("hero-kver", d.kernel_version || "--");
 
     // About & Settings Sheet info
     setText("ab-device", d.device || "--");
     setText("ab-android", `SDK ${d.sdk_int || "--"}`);
     setText("ab-kernel", d.kernel_version || "--");
-    setText("ab-ver", d.version || "v2.5.0");
+    setText("ab-ver", d.version || "v2.5.1");
 
     // Capabilities UI visibility
     const bypassOk = caps.bypass_supported !== false;
@@ -1930,37 +1960,47 @@
       if (!a.prot) {
         const hibBtn = row.querySelector(".act-hib");
         hibBtn.addEventListener("click", async () => {
+          if (hibBtn.disabled) return;
+          hibBtn.disabled = true;
           const act = a.hib ? "remove" : "add";
           if (act === "add") hibSet.add(a.pkg); else hibSet.delete(a.pkg);
           hs.apps = Array.from(hibSet);
           renderHibApps();
           syncOverviewAndToggles();
-          const r = await ctl("hibernate_toggle", a.pkg, act);
-          if (r && r.ok) {
-            showToast(t(act === "add" ? "hib.toast_added" : "hib.toast_removed", { app: a.label }));
-          } else {
-            if (act === "add") hibSet.delete(a.pkg); else hibSet.add(a.pkg);
-            hs.apps = Array.from(hibSet);
-            renderHibApps();
-            syncOverviewAndToggles();
-            showToast(t("toast.save_failed"));
+          try {
+            const r = await ctl("hibernate_toggle", a.pkg, act);
+            if (r && r.ok) {
+              showToast(t(act === "add" ? "hib.toast_added" : "hib.toast_removed", { app: a.label }));
+            } else {
+              if (act === "add") hibSet.delete(a.pkg); else hibSet.add(a.pkg);
+              hs.apps = Array.from(hibSet);
+              renderHibApps();
+              syncOverviewAndToggles();
+              showToast(t("toast.save_failed"));
+            }
+          } finally {
+            hibBtn.disabled = false;
           }
         });
         const frzBtn = row.querySelector(".act-frz");
         frzBtn.addEventListener("click", async () => {
+          if (frzBtn.disabled) return;
           const act = a.frz ? "unfreeze" : "freeze";
           frzBtn.disabled = true;
-          const r = await ctl("freeze_toggle", a.pkg, act);
-          frzBtn.disabled = false;
-          if (r && r.ok) {
-            if (act === "freeze") { frzSet.add(a.pkg); runSet.delete(a.pkg); }
-            else frzSet.delete(a.pkg);
-            hs.frozen = Array.from(frzSet);
-            hs.running = Array.from(runSet);
-            renderHibApps();
-            showToast(t(act === "freeze" ? "hib.toast_frozen" : "hib.toast_unfrozen", { app: a.label }));
-          } else {
-            showToast(r?.err || t("toast.save_failed"));
+          try {
+            const r = await ctl("freeze_toggle", a.pkg, act);
+            if (r && r.ok) {
+              if (act === "freeze") { frzSet.add(a.pkg); runSet.delete(a.pkg); }
+              else frzSet.delete(a.pkg);
+              hs.frozen = Array.from(frzSet);
+              hs.running = Array.from(runSet);
+              renderHibApps();
+              showToast(t(act === "freeze" ? "hib.toast_frozen" : "hib.toast_unfrozen", { app: a.label }));
+            } else {
+              showToast(r?.err || t("toast.save_failed"));
+            }
+          } finally {
+            frzBtn.disabled = false;
           }
         });
       }
@@ -2038,17 +2078,21 @@
       if (!a.sys) {
         const btn = row.querySelector("button");
         btn.addEventListener("click", async () => {
+          if (btn.disabled) return;
           const act = a.wl ? "remove" : "add";
           btn.disabled = true;
-          const r = await ctl("doze_wl_toggle", a.pkg, act);
-          btn.disabled = false;
-          if (r && r.ok) {
-            if (act === "add") userWl.add(a.pkg); else userWl.delete(a.pkg);
-            dozeCache.user = Array.from(userWl);
-            renderDozeApps();
-            showToast(t(act === "add" ? "wl.toast_added" : "wl.toast_removed", { app: a.label }));
-          } else {
-            showToast(t(r?.err === "system_protected" ? "wl.toast_sys_err" : "wl.toast_err"));
+          try {
+            const r = await ctl("doze_wl_toggle", a.pkg, act);
+            if (r && r.ok) {
+              if (act === "add") userWl.add(a.pkg); else userWl.delete(a.pkg);
+              dozeCache.user = Array.from(userWl);
+              renderDozeApps();
+              showToast(t(act === "add" ? "wl.toast_added" : "wl.toast_removed", { app: a.label }));
+            } else {
+              showToast(t(r?.err === "system_protected" ? "wl.toast_sys_err" : "wl.toast_err"));
+            }
+          } finally {
+            btn.disabled = false;
           }
         });
       }
@@ -2104,7 +2148,7 @@
     const q = ($("mem-search")?.value || "").toLowerCase().trim();
     const procs = (Array.isArray(d.processes) ? d.processes : []).filter((p) => {
       if (memFilter === "active" && p.state !== "foreground" && p.state !== "service") return false;
-      if (memFilter === "cached" && p.state !== "cached") return false;
+      if (memFilter === "cached" && p.state !== "cached" && p.state !== "paused") return false;
       if (memFilter === "frozen" && p.state !== "frozen") return false;
       const lbl = nicePkgLabel(p.pkg || p.name).toLowerCase();
       return !q || lbl.includes(q) || String(p.name || "").toLowerCase().includes(q) || String(p.pkg || "").toLowerCase().includes(q);
@@ -2128,6 +2172,7 @@
       foreground: "mem_v.st_fg",
       service: "mem_v.st_svc",
       cached: "mem_v.st_cac",
+      paused: "mem_v.st_paused",
       frozen: "mem_v.st_frz",
     };
 
@@ -2136,8 +2181,12 @@
       const exp = memExpandedPid === p.pid;
       card.className = "proc-card" + (exp ? " open" : "");
       const idKey = p.user_app ? p.pkg : (p.pkg || p.name);
-      const lbl = nicePkgLabel(idKey);
-      const stCls = p.state === "foreground" ? "fg" : (p.state === "service" ? "svc" : (p.state === "frozen" ? "frozen" : "cached"));
+      const baseLbl = nicePkgLabel(idKey);
+      const pName = String(p.name || "");
+      const colonIdx = pName.indexOf(":");
+      const procSuffix = (colonIdx > 0 && !baseLbl.endsWith(pName.slice(colonIdx))) ? pName.slice(colonIdx) : "";
+      const lbl = procSuffix ? `${baseLbl} (${procSuffix})` : baseLbl;
+      const stCls = p.state === "foreground" ? "fg" : (p.state === "service" ? "svc" : (p.state === "frozen" ? "frozen" : (p.state === "paused" ? "paused" : "cached")));
       const stLbl = t(memStMap[p.state] || "mem_v.st_cac");
       card.innerHTML = `
         <div class="proc-top">
@@ -2179,29 +2228,37 @@
         const mfrz = card.querySelector(".act-mfrz");
         mfrz?.addEventListener("click", async (e) => {
           e.stopPropagation();
+          if (mfrz.disabled) return;
           const act = p.state === "frozen" ? "unfreeze" : "freeze";
           mfrz.disabled = true;
-          const r = await apiPost("/api/memory/action", { action: act, pkg: p.pkg });
-          mfrz.disabled = false;
-          if (r && r.ok) {
-            showToast(t(act === "freeze" ? "hib.toast_frozen" : "hib.toast_unfrozen", { app: lbl }));
-            await loadMemoryInspector();
-          } else {
-            showToast(r?.err || t("toast.save_failed"));
+          try {
+            const r = await apiPost("/api/memory/action", { action: act, pkg: p.pkg });
+            if (r && r.ok) {
+              showToast(t(act === "freeze" ? "hib.toast_frozen" : "hib.toast_unfrozen", { app: lbl }));
+              await loadMemoryInspector();
+            } else {
+              showToast(r?.err || t("toast.save_failed"));
+            }
+          } finally {
+            mfrz.disabled = false;
           }
         });
         const mstop = card.querySelector(".act-mstop");
         mstop?.addEventListener("click", async (e) => {
           e.stopPropagation();
+          if (mstop.disabled) return;
           mstop.disabled = true;
-          const r = await apiPost("/api/memory/action", { action: "force_stop", pkg: p.pkg });
-          mstop.disabled = false;
-          if (r && r.ok) {
-            memExpandedPid = null;
-            showToast(t("mem_v.stopped", { app: lbl }));
-            await loadMemoryInspector();
-          } else {
-            showToast(r?.err || t("toast.save_failed"));
+          try {
+            const r = await apiPost("/api/memory/action", { action: "force_stop", pkg: p.pkg });
+            if (r && r.ok) {
+              memExpandedPid = null;
+              showToast(t("mem_v.stopped", { app: lbl }));
+              await loadMemoryInspector();
+            } else {
+              showToast(r?.err || t("toast.save_failed"));
+            }
+          } finally {
+            mstop.disabled = false;
           }
         });
       }
@@ -2217,8 +2274,9 @@
     if (d && d.ok) {
       memDataCache = d;
       renderMemProcs();
-    } else if (box) {
-      box.innerHTML = `<div class="empty-note">${escHtml(t("mem_v.companion_req"))}</div>`;
+    } else if (!memDataCache && box) {
+      const msgKey = (HAS_NATIVE && d?.err !== "companion_only") ? "err.load_failed" : "mem_v.companion_req";
+      box.innerHTML = `<div class="empty-note">${escHtml(t(msgKey))}</div>`;
     }
   }
 
@@ -2399,8 +2457,151 @@
     requestAnimationFrame(() => { box.scrollLeft = box.scrollWidth; });
   }
 
-  function openApkInstallPrompt(it) {
+  function fileExtLower(name) {
+    const s = String(name || "").toLowerCase();
+    const dot = s.lastIndexOf(".");
+    return dot >= 0 ? s.slice(dot) : "";
+  }
+  function isRawApkFile(it) {
+    return fileExtLower(it?.name || it?.path) === ".apk";
+  }
+  function isSplitApkFile(it) {
+    const ext = fileExtLower(it?.name || it?.path);
+    return ext === ".xapk" || ext === ".apks" || ext === ".apkm";
+  }
+
+  async function refreshAfterFileMutation(ctxMode) {
+    if (ctxMode === "analyze_dir") {
+      await openAnalyzeDir(anPath, anVolRoot);
+      const sb = await apiGet("/api/storage/breakdown?force=1");
+      if (sb && sb.ok) renderStorageBreakdown(sb);
+    } else if (ctxMode === "analyze_large") {
+      await loadAnalyzeLarge();
+      const sb = await apiGet("/api/storage/breakdown?force=1");
+      if (sb && sb.ok) renderStorageBreakdown(sb);
+    } else {
+      await refreshCxCurrent();
+    }
+  }
+
+  async function launchExternalFile(it) {
     if (!it || !it.path) return;
+    if (!HAS_NATIVE || typeof window.FlowNative?.openFile !== "function") {
+      showToast(t("cx.open_companion"));
+      return;
+    }
+    if (openFileInFlight) return;
+    openFileInFlight = true;
+    showToast(t("cx.opening_file"));
+    try {
+      const r = await nativeOpenFile(it.path, "");
+      if (!r || !r.ok) showToast(t("cx.open_err"));
+    } finally {
+      openFileInFlight = false;
+    }
+  }
+
+  function openRenamePrompt(it, ctxMode = "browse", onSuccess) {
+    if (!it || !it.path || fxOpInFlight) return;
+    const itemName = it.name || String(it.path).split("/").pop() || "";
+    $("fx-modal-title").textContent = t("cx.rename");
+    $("fx-modal-body").innerHTML = `<div class="sheet-sec">
+      <input type="text" class="cx-input" id="fx-rename-inp" value="${escHtml(itemName)}">
+      <button type="button" class="primary-btn" id="btn-fx-rename-save">${escHtml(t("cx.save"))}</button>
+    </div>`;
+    $("fx-modal")?.classList.remove("hidden");
+    const inp = $("fx-rename-inp");
+    const saveBtn = $("btn-fx-rename-save");
+    const submit = async () => {
+      const nv = (inp?.value || "").trim();
+      if (!nv || !saveBtn || fxOpInFlight) return;
+      if (nv === itemName) {
+        $("fx-modal")?.classList.add("hidden");
+        return;
+      }
+      fxOpInFlight = true;
+      saveBtn.disabled = true;
+      try {
+        const r = await apiPost("/api/files/op", { op: "rename", paths: [it.path], name: nv });
+        if (r && r.ok) {
+          if (typeof onSuccess === "function") onSuccess();
+          $("fx-modal")?.classList.add("hidden");
+          showToast(t("cx.toast_renamed", { name: nv }));
+          await refreshAfterFileMutation(ctxMode);
+        } else {
+          showToast(r?.err || t("cx.err_rename"));
+        }
+      } finally {
+        saveBtn.disabled = false;
+        fxOpInFlight = false;
+      }
+    };
+    saveBtn?.addEventListener("click", submit);
+    inp?.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+    setTimeout(() => {
+      if (!inp) return;
+      inp.focus();
+      const dot = !it.is_dir ? itemName.lastIndexOf(".") : -1;
+      inp.setSelectionRange(0, dot > 0 ? dot : itemName.length);
+    }, 40);
+  }
+
+  function openDeleteConfirmPrompt(items, isTrashView, ctxMode = "browse", onSuccess) {
+    if (!Array.isArray(items) || !items.length || fxOpInFlight) return;
+    const paths = items.map((x) => (typeof x === "string" ? x : x.path)).filter(Boolean);
+    if (!paths.length) return;
+    const nameOf = (idx) => {
+      const x = items[idx];
+      return (typeof x === "object" && x?.name) ? x.name : String(paths[idx]).split("/").pop();
+    };
+    const previewNames = paths.slice(0, 2).map((_, i) => nameOf(i)).join(", ");
+    const msg = paths.length === 1
+      ? t("cx.del_confirm_one", { name: nameOf(0) })
+      : t("cx.del_confirm_many", { n: paths.length, preview: previewNames });
+    $("fx-modal-title").textContent = t("cx.del_title");
+    $("fx-modal-body").innerHTML = `<div class="sheet-sec">
+      <div class="cx-confirm-box">${escHtml(msg)}</div>
+      <div class="cx-modal-acts">
+        <button type="button" class="secondary-btn" id="btn-fx-del-cancel">${escHtml(t("common.cancel"))}</button>
+        <button type="button" class="primary-btn danger" id="btn-fx-del-go">${escHtml(t("cx.del"))}</button>
+      </div>
+    </div>`;
+    $("fx-modal")?.classList.remove("hidden");
+    $("btn-fx-del-cancel")?.addEventListener("click", () => {
+      if (!fxOpInFlight) $("fx-modal")?.classList.add("hidden");
+    });
+    $("btn-fx-del-go")?.addEventListener("click", async function () {
+      if (fxOpInFlight) return;
+      const btn = this;
+      const cancelBtn = $("btn-fx-del-cancel");
+      fxOpInFlight = true;
+      btn.disabled = true;
+      if (cancelBtn) cancelBtn.disabled = true;
+      try {
+        const r = await apiPost("/api/files/op", { op: "delete", paths, permanent: !!isTrashView });
+        if (r && r.ok) {
+          if (typeof onSuccess === "function") onSuccess();
+          $("fx-modal")?.classList.add("hidden");
+          showToast(t((r.trashed || 0) > 0 ? "cx.toast_trashed" : "cx.toast_deleted", { n: r.deleted || paths.length }));
+          await refreshAfterFileMutation(ctxMode);
+        } else if (r && ((r.deleted || 0) > 0 || (r.trashed || 0) > 0)) {
+          if (typeof onSuccess === "function") onSuccess();
+          $("fx-modal")?.classList.add("hidden");
+          showToast(`${r.err || t("cx.err_del")} (${r.deleted || r.trashed}/${paths.length})`);
+          await refreshAfterFileMutation(ctxMode);
+        } else {
+          showToast(r?.err || t("cx.err_del"));
+        }
+      } finally {
+        btn.disabled = false;
+        if (cancelBtn) cancelBtn.disabled = false;
+        fxOpInFlight = false;
+      }
+    });
+  }
+
+  function openApkInstallPrompt(it) {
+    if (!it || !it.path || fxOpInFlight) return;
     $("fx-modal-title").textContent = t("cx.install_title");
     $("fx-modal-body").innerHTML = `<div class="sheet-sec">
       <div class="cx-confirm-box">${escHtml(t("cx.install_confirm", { name: it.name }))}</div>
@@ -2410,29 +2611,75 @@
       </div>
     </div>`;
     $("fx-modal")?.classList.remove("hidden");
-    $("btn-fx-inst-cancel")?.addEventListener("click", () => $("fx-modal")?.classList.add("hidden"));
+    $("btn-fx-inst-cancel")?.addEventListener("click", () => {
+      if (!fxOpInFlight) $("fx-modal")?.classList.add("hidden");
+    });
     $("btn-fx-inst-go")?.addEventListener("click", async function () {
+      if (fxOpInFlight) return;
+      const cancelBtn = $("btn-fx-inst-cancel");
+      fxOpInFlight = true;
       this.disabled = true;
+      if (cancelBtn) cancelBtn.disabled = true;
       showToast(t("cx.installing"));
-      const r = await apiPost("/api/files/op", { op: "install_apk", paths: [it.path] });
-      this.disabled = false;
-      $("fx-modal")?.classList.add("hidden");
-      showToast(r && r.ok ? t("cx.install_ok") : t("cx.install_err", { err: r?.err || "error" }));
+      try {
+        const r = await apiPost("/api/files/op", { op: "install_apk", paths: [it.path] });
+        $("fx-modal")?.classList.add("hidden");
+        showToast(r && r.ok ? t("cx.install_ok") : t("cx.install_err", { err: r?.err || "error" }));
+      } finally {
+        this.disabled = false;
+        if (cancelBtn) cancelBtn.disabled = false;
+        fxOpInFlight = false;
+      }
     });
   }
 
-  async function openExplorerFile(it) {
+  function openFileActionSheet(it, ctxMode = "browse") {
+    if (!it || !it.path || fxOpInFlight) return;
+    const rawApk = !it.is_dir && isRawApkFile(it);
+    const splitApk = !it.is_dir && isSplitApkFile(it);
+    const pStr = String(it.path);
+    const slashIdx = pStr.lastIndexOf("/");
+    const parentDir = slashIdx > 0 ? pStr.slice(0, slashIdx) : cxRoot;
+    const showGotoFolder = !!parentDir && !(ctxMode === "browse" && cxPath === parentDir && !cxCategory);
+    const metaParts = [pStr];
+    if (!it.is_dir || Number(it.size || 0) > 0) metaParts.push(fmtBytes(it.size || 0));
+    if (it.mtime) metaParts.push(fmtDateShort(it.mtime));
+
+    $("fx-modal-title").textContent = it.name || t("cx.act_more");
+    $("fx-modal-body").innerHTML = `<div class="sheet-sec">
+      <div class="fx-sheet-meta tnum">${escHtml(metaParts.join(" • "))}</div>
+      <div class="fx-action-list">
+        ${rawApk ? `<button type="button" class="primary-btn" id="btn-fx-act-install">${escHtml(t("cx.act_install"))}</button>` : ""}
+        ${(!it.is_dir || ctxMode === "browse") ? `<button type="button" class="${rawApk ? "secondary-btn" : "primary-btn"}" id="btn-fx-act-open">${escHtml(t((rawApk || splitApk) ? "cx.act_open_with" : "cx.act_open"))}</button>` : ""}
+        ${showGotoFolder ? `<button type="button" class="secondary-btn" id="btn-fx-act-folder">${escHtml(t("cx.act_goto_folder"))}</button>` : ""}
+        <button type="button" class="secondary-btn" id="btn-fx-act-rename">${escHtml(t("cx.rename"))}</button>
+        <button type="button" class="secondary-btn danger" id="btn-fx-act-del">${escHtml(t("cx.del"))}</button>
+      </div>
+    </div>`;
+    $("fx-modal")?.classList.remove("hidden");
+
+    $("btn-fx-act-install")?.addEventListener("click", () => openApkInstallPrompt(it));
+    $("btn-fx-act-open")?.addEventListener("click", async () => {
+      $("fx-modal")?.classList.add("hidden");
+      if (it.is_dir) openCxPath(it.path);
+      else await launchExternalFile(it);
+    });
+    $("btn-fx-act-folder")?.addEventListener("click", () => {
+      $("fx-modal")?.classList.add("hidden");
+      setStorMode("browse", true);
+      openCxPath(parentDir);
+    });
+    $("btn-fx-act-rename")?.addEventListener("click", () => openRenamePrompt(it, ctxMode));
+    $("btn-fx-act-del")?.addEventListener("click", () => openDeleteConfirmPrompt([it], false, ctxMode));
+  }
+
+  async function openExplorerFile(it, ctxMode = "browse") {
     if (!it || !it.path) return;
-    if (it.cat === "apk") {
-      openApkInstallPrompt(it);
+    if (it.cat === "apk" || isRawApkFile(it) || isSplitApkFile(it)) {
+      openFileActionSheet(it, ctxMode);
       return;
     }
-    if (!HAS_NATIVE || typeof window.FlowNative?.openFile !== "function") {
-      showToast(t("cx.open_companion"));
-      return;
-    }
-    const r = await nativeOpenFile(it.path, "");
-    if (!r || !r.ok) showToast(t("cx.open_err"));
+    await launchExternalFile(it);
   }
 
   function renderCxHome() {
@@ -2654,7 +2901,20 @@
             ${fileThumbHtml(it, false)}
             <div class="row-txt"><div class="row-title"><span class="row-title-txt">${escHtml(it.name)}</span></div><div class="row-sub tnum">${escHtml(subTxt)}</div></div>
           </div>
-          <label class="cx-chk-wrap"><input type="checkbox" class="cx-chk"${checked ? " checked" : ""}></label>`;
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            ${!isTrash ? `<button type="button" class="cx-more-btn" aria-label="${escHtml(t("cx.act_more"))}">&#8943;</button>` : ""}
+            <label class="cx-chk-wrap"><input type="checkbox" class="cx-chk"${checked ? " checked" : ""}></label>
+          </div>`;
+      }
+      el.querySelector(".cx-more-btn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openFileActionSheet(it, "browse");
+      });
+      if (!isTrash) {
+        el.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          openFileActionSheet(it, "browse");
+        });
       }
       const chkWrap = el.querySelector(".cx-chk-wrap");
       const chk = el.querySelector(".cx-chk");
@@ -2674,7 +2934,7 @@
         if (it.is_dir && !isTrash) {
           openCxPath(it.path);
         } else if (!isTrash) {
-          openExplorerFile(it);
+          openExplorerFile(it, "browse");
         } else {
           if (cxSelected.has(it.path)) cxSelected.delete(it.path);
           else cxSelected.set(it.path, it);
@@ -2790,6 +3050,7 @@
 
   async function openAnalyzeDir(dirPath, rootOverride) {
     if (!HAS_NATIVE) { showToast(t("stor_v.companion_req")); return; }
+    const seq = ++anReqSeq;
     if (rootOverride) anVolRoot = rootOverride;
     anPath = dirPath || anVolRoot;
     setText("an-path-lbl", anPath);
@@ -2812,6 +3073,7 @@
     if ($("btn-an-up")) $("btn-an-up").disabled = (anPath === anVolRoot);
 
     const r = await apiGet(`/api/files/list?path=${encodeURIComponent(anPath)}&analyze=1`);
+    if (seq !== anReqSeq || !alive) return;
     if (!r || !r.ok || !Array.isArray(r.items)) {
       if (listEl) listEl.innerHTML = `<div class="empty-note">${escHtml(r?.err || t("cx.err_list"))}</div>`;
       return;
@@ -2838,7 +3100,7 @@
         <strong class="tnum" style="font-size:12px;flex-shrink:0">${rightTxt}</strong>`;
       row.addEventListener("click", () => {
         if (it.is_dir) openAnalyzeDir(it.path, anVolRoot);
-        else openExplorerFile(it);
+        else openFileActionSheet(it, "analyze_dir");
       });
       listEl.appendChild(row);
     });
@@ -2903,20 +3165,30 @@
   async function loadAnalyzeApps(force = false) {
     if (!HAS_NATIVE) { showToast(t("stor_v.companion_req")); return; }
     if (!force && anAppsCache) { renderAnalyzeApps(); return; }
+    const seq = ++anReqSeq;
     const listEl = $("an-apps-list");
-    if (listEl) listEl.innerHTML = `<div class="empty-note">${escHtml(t("common.loading"))}</div>`;
+    if (listEl && !anAppsCache) listEl.innerHTML = `<div class="empty-note">${escHtml(t("common.loading"))}</div>`;
     const r = await apiGet("/api/storage/apps" + (force ? "?force=1" : ""));
-    if (r && r.ok) anAppsCache = r;
-    renderAnalyzeApps();
+    if (seq !== anReqSeq || !alive) return;
+    if (r && r.ok) {
+      anAppsCache = r;
+      renderAnalyzeApps();
+    } else if (!anAppsCache && listEl) {
+      listEl.innerHTML = `<div class="empty-note">${escHtml(r?.err || t("err.load_failed"))}</div>`;
+    } else {
+      renderAnalyzeApps();
+    }
   }
 
   async function loadAnalyzeLarge() {
     if (!HAS_NATIVE) { showToast(t("stor_v.companion_req")); return; }
+    const seq = ++anReqSeq;
     const listEl = $("an-large-list");
     if (listEl) listEl.innerHTML = `<div class="empty-note">${escHtml(t("common.loading"))}</div>`;
     const r = await apiGet("/api/files/list?cat=large");
+    if (seq !== anReqSeq || !alive) return;
     if (!r || !r.ok || !Array.isArray(r.items)) {
-      if (listEl) listEl.innerHTML = `<div class="empty-note">${escHtml(t("cx.empty"))}</div>`;
+      if (listEl) listEl.innerHTML = `<div class="empty-note">${escHtml(r?.err || t("err.load_failed"))}</div>`;
       return;
     }
     const tot = r.items.reduce((s, x) => s + Number(x.size || 0), 0);
@@ -2935,7 +3207,7 @@
           <div class="row-sub">${escHtml(it.path)}</div></div>
         </div>
         <strong class="tnum" style="font-size:12px">${fmtBytes(it.size || 0)}</strong>`;
-      row.addEventListener("click", () => openExplorerFile(it));
+      row.addEventListener("click", () => openFileActionSheet(it, "analyze_large"));
       listEl.appendChild(row);
     });
   }
@@ -3100,15 +3372,31 @@
         openStorAppModal(match);
       });
     });
+    syncCleanUiLock();
+  }
+
+  function syncCleanUiLock() {
+    const safeBtn = $("btn-cln-safe");
+    const scanBtn = $("btn-cln-scan");
+    if (safeBtn) {
+      safeBtn.disabled = !!cleanInFlight;
+      safeBtn.textContent = t(cleanInFlight ? "cln.cleaning_btn" : "cln.clean_safe");
+    }
+    if (scanBtn) scanBtn.disabled = !!cleanInFlight;
+    $("cln-engines-list")?.querySelectorAll(".cln-run-one").forEach((b) => {
+      b.disabled = !!cleanInFlight;
+    });
   }
 
   async function loadCleanTab(force = false) {
     if (!HAS_NATIVE) { showToast(t("stor_v.companion_req")); return; }
     if (!force && cleanScanCache) { renderCleanTab(); return; }
+    const seq = ++cleanScanSeq;
     cleanScanCache = null;
     clnScanErr = false;
     renderCleanTab();
     const r = await apiGet("/api/clean/scan" + (force ? "?force=1" : ""));
+    if (seq !== cleanScanSeq || !alive) return;
     if (r && r.ok) {
       cleanScanCache = r;
       Object.values(clnDeselected).forEach((s) => s.clear());
@@ -3119,15 +3407,31 @@
   }
 
   async function runCleanAction(action, payload) {
+    if (cleanInFlight) return;
+    if (action !== "all_safe") {
+      const list = Array.isArray(payload?.pkgs) ? payload.pkgs : (Array.isArray(payload?.paths) ? payload.paths : null);
+      if (list && list.length === 0) return;
+    }
+    cleanInFlight = true;
+    syncCleanUiLock();
     showToast(t("cln.cleaning"));
-    const r = await apiPost("/api/clean/run", Object.assign({ action }, payload || {}));
-    if (r && r.ok) {
-      showToast(t("cln.done", { sz: fmtBytes(r.freed_bytes || 0) }));
-      await loadCleanTab(true);
-      const sb = await apiGet("/api/storage/breakdown?force=1");
-      if (sb && sb.ok) renderStorageBreakdown(sb);
-    } else {
-      showToast(r?.err || "Clean failed");
+    try {
+      const r = await apiPost("/api/clean/run", Object.assign({ action }, payload || {}));
+      if (r && r.ok) {
+        if (Number(r.failed || 0) > 0) {
+          showToast(t("cln.partial_done", { sz: fmtBytes(r.freed_bytes || 0), f: r.failed }));
+        } else {
+          showToast(t("cln.done", { sz: fmtBytes(r.freed_bytes || 0) }));
+        }
+        await loadCleanTab(true);
+        const sb = await apiGet("/api/storage/breakdown?force=1");
+        if (sb && sb.ok) renderStorageBreakdown(sb);
+      } else {
+        showToast(r?.err === "clean_in_progress" ? t("cln.cleaning_btn") : (r?.err || "Clean failed"));
+      }
+    } finally {
+      cleanInFlight = false;
+      syncCleanUiLock();
     }
   }
 
@@ -3151,10 +3455,16 @@
         : `<span class="card-sub">${escHtml(t("guard.wl_empty"))}</span>`;
       chips.querySelectorAll("button[data-wldel]").forEach((b) => {
         b.addEventListener("click", async () => {
+          if (b.disabled) return;
           const dom = b.getAttribute("data-wldel");
           b.disabled = true;
-          const r = await ctl("adblock_whitelist", "del", dom);
-          if (r && r.ok) await loadAdblockState(true);
+          try {
+            const r = await ctl("adblock_whitelist", "del", dom);
+            if (r && r.ok) await loadAdblockState(true);
+            else showToast(r?.err || t("toast.save_failed"));
+          } finally {
+            b.disabled = false;
+          }
         });
       });
     }
@@ -3194,20 +3504,26 @@
         </div>`;
       row.querySelectorAll(".fw-pill").forEach((btn) => {
         btn.addEventListener("click", async () => {
+          if (btn.disabled) return;
           const iface = btn.getAttribute("data-fwif");
           const curBlk = (iface === "wifi") ? !!a.wifi_blocked : !!a.cell_blocked;
           const nextBlk = !curBlk;
           if (iface === "wifi") a.wifi_blocked = nextBlk;
           else a.cell_blocked = nextBlk;
           btn.classList.toggle("blk", nextBlk);
-          const r = await ctl("firewall_toggle", a.pkg, iface, nextBlk ? 1 : 0);
-          if (!r || !r.ok) {
-            if (iface === "wifi") a.wifi_blocked = curBlk;
-            else a.cell_blocked = curBlk;
-            btn.classList.toggle("blk", curBlk);
-            showToast(r?.err || "Firewall error");
-          } else {
-            loadFirewallState(true);
+          btn.disabled = true;
+          try {
+            const r = await ctl("firewall_toggle", a.pkg, iface, nextBlk ? 1 : 0);
+            if (!r || !r.ok) {
+              if (iface === "wifi") a.wifi_blocked = curBlk;
+              else a.cell_blocked = curBlk;
+              btn.classList.toggle("blk", curBlk);
+              showToast(r?.err || "Firewall error");
+            } else {
+              loadFirewallState(true);
+            }
+          } finally {
+            btn.disabled = false;
           }
         });
       });
@@ -3259,9 +3575,10 @@
     setText("mg-pkg", pkg);
     if ($("mg-icon")) $("mg-icon").innerHTML = renderAppAvatarHtml(pkg);
     $("mg-prot-note")?.classList.add("hidden");
-    ["chk-mg-boot", "chk-mg-bg", "chk-mg-clip", "chk-mg-loc", "chk-mg-wake", "btn-mg-debloat"].forEach((id) => {
-      if ($(id)) $(id).disabled = true;
+    ["chk-mg-boot", "chk-mg-bg", "chk-mg-clip", "chk-mg-loc", "chk-mg-wake"].forEach((id) => {
+      if ($(id)) { $(id).checked = false; $(id).disabled = true; }
     });
+    if ($("btn-mg-debloat")) $("btn-mg-debloat").disabled = true;
     $("modal-guard-app")?.classList.remove("hidden");
     const d = await apiGet(`/api/appctrl/detail?pkg=${encodeURIComponent(pkg)}`);
     if (seq !== mgReqSeq) return;
@@ -3273,7 +3590,7 @@
       $("chk-mg-boot").disabled = !!d.protected || !d.has_boot;
     }
     ["chk-mg-bg", "chk-mg-clip", "chk-mg-loc", "chk-mg-wake"].forEach((id) => {
-      if ($(id)) $(id).disabled = false;
+      if ($(id)) $(id).disabled = !!d.protected;
     });
     if ($("chk-mg-bg")) $("chk-mg-bg").checked = !!d.run_bg;
     if ($("chk-mg-clip")) $("chk-mg-clip").checked = !!d.clipboard;
@@ -3412,10 +3729,15 @@
 
     // KSU WebUI hardware Back intercept via history sentinel
     if (!HAS_NATIVE && window.history && typeof window.history.pushState === "function") {
+      let ksuExiting = false;
       try { window.history.replaceState({ fe: 1 }, ""); window.history.pushState({ fe: 1 }, ""); } catch (e) {}
       window.addEventListener("popstate", () => {
+        if (ksuExiting) return;
         if (window.__flowHandleBack() === "handled") {
           try { window.history.pushState({ fe: 1 }, ""); } catch (e) {}
+        } else {
+          ksuExiting = true;
+          try { window.history.back(); } catch (e) {}
         }
       });
     }
@@ -3527,10 +3849,18 @@
       cxPath = "home"; cxCategory = null; cxSelected.clear(); renderCxExplorer();
     });
     $("btn-cx-refresh")?.addEventListener("click", async function () {
+      if (refreshCxInFlight) return;
       const btn = this;
+      refreshCxInFlight = true;
+      btn.disabled = true;
       btn.classList.add("spinning");
-      await refreshCxCurrent();
-      btn.classList.remove("spinning");
+      try {
+        await refreshCxCurrent();
+      } finally {
+        btn.classList.remove("spinning");
+        btn.disabled = false;
+        refreshCxInFlight = false;
+      }
     });
     $("btn-cx-up")?.addEventListener("click", stepCxUp);
     $("btn-cx-view")?.addEventListener("click", () => { cxGrid = !cxGrid; renderCxExplorer(); });
@@ -3615,95 +3945,40 @@
     });
     $("btn-cx-cancel-clip")?.addEventListener("click", () => { cxClip = null; renderCxExplorer(); });
     $("btn-cx-paste")?.addEventListener("click", async () => {
-      if (!cxClip || cxPath === "home" || cxPath === "cat") return;
+      if (!cxClip || cxPath === "home" || cxPath === "cat" || fxOpInFlight) return;
       const pasteBtn = $("btn-cx-paste");
+      fxOpInFlight = true;
       if (pasteBtn) pasteBtn.disabled = true;
       const opName = cxClip.mode;
-      const r = await apiPost("/api/files/op", { op: opName, paths: cxClip.paths, dest: cxPath });
-      if (pasteBtn) pasteBtn.disabled = false;
-      if (r && r.ok) {
-        cxClip = null;
-        showToast(t(opName === "move" ? "cx.toast_pasted_move" : "cx.toast_pasted_copy", { n: r.processed || 0 }));
-        await refreshCxCurrent();
-      } else {
-        showToast(r?.err || t("cx.err_paste"));
+      try {
+        const r = await apiPost("/api/files/op", { op: opName, paths: cxClip.paths, dest: cxPath });
+        if (r && r.ok) {
+          cxClip = null;
+          showToast(t(opName === "move" ? "cx.toast_pasted_move" : "cx.toast_pasted_copy", { n: r.processed || 0 }));
+          await refreshCxCurrent();
+        } else if (r && (r.processed || 0) > 0) {
+          cxClip = null;
+          showToast(`${r.err || t("cx.err_paste")} (${r.processed})`);
+          await refreshCxCurrent();
+        } else {
+          showToast(r?.err || t("cx.err_paste"));
+        }
+      } finally {
+        if (pasteBtn) pasteBtn.disabled = false;
+        fxOpInFlight = false;
       }
     });
     $("cx-act-del")?.addEventListener("click", () => {
-      const paths = Array.from(cxSelected.keys());
-      if (!paths.length) return;
-      const previewNames = paths.slice(0, 2).map((p) => cxSelected.get(p)?.name || p.split("/").pop()).join(", ");
-      const msg = paths.length === 1
-        ? t("cx.del_confirm_one", { name: cxSelected.get(paths[0])?.name || paths[0].split("/").pop() })
-        : t("cx.del_confirm_many", { n: paths.length, preview: previewNames });
-      $("fx-modal-title").textContent = t("cx.del_title");
-      $("fx-modal-body").innerHTML = `<div class="sheet-sec">
-        <div class="cx-confirm-box">${escHtml(msg)}</div>
-        <div class="cx-modal-acts">
-          <button type="button" class="secondary-btn" id="btn-fx-del-cancel">${escHtml(t("common.cancel"))}</button>
-          <button type="button" class="primary-btn danger" id="btn-fx-del-go">${escHtml(t("cx.del"))}</button>
-        </div>
-      </div>`;
-      $("fx-modal")?.classList.remove("hidden");
-      $("btn-fx-del-cancel")?.addEventListener("click", () => $("fx-modal")?.classList.add("hidden"));
-      $("btn-fx-del-go")?.addEventListener("click", async function () {
-        const btn = this;
-        const cancelBtn = $("btn-fx-del-cancel");
-        btn.disabled = true;
-        if (cancelBtn) cancelBtn.disabled = true;
-        const isTrashView = (cxPath === "cat" && cxCategory === "trash");
-        const r = await apiPost("/api/files/op", { op: "delete", paths, permanent: isTrashView });
-        btn.disabled = false;
-        if (cancelBtn) cancelBtn.disabled = false;
-        if (r && r.ok) {
-          cxSelected.clear();
-          $("fx-modal")?.classList.add("hidden");
-          showToast(t((r.trashed || 0) > 0 ? "cx.toast_trashed" : "cx.toast_deleted", { n: r.deleted || paths.length }));
-          await refreshCxCurrent();
-        } else {
-          showToast(r?.err || t("cx.err_del"));
-        }
-      });
+      const items = Array.from(cxSelected.values());
+      if (!items.length) return;
+      const isTrashView = (cxPath === "cat" && cxCategory === "trash");
+      openDeleteConfirmPrompt(items, isTrashView, "browse", () => cxSelected.clear());
     });
     $("cx-act-rename")?.addEventListener("click", () => {
       if (cxSelected.size !== 1) return;
       const first = cxSelected.values().next().value;
       if (!first) return;
-      $("fx-modal-title").textContent = t("cx.rename");
-      $("fx-modal-body").innerHTML = `<div class="sheet-sec">
-        <input type="text" class="cx-input" id="fx-rename-inp" value="${escHtml(first.name)}">
-        <button type="button" class="primary-btn" id="btn-fx-rename-save">${escHtml(t("cx.save"))}</button>
-      </div>`;
-      $("fx-modal")?.classList.remove("hidden");
-      const inp = $("fx-rename-inp");
-      const saveBtn = $("btn-fx-rename-save");
-      const submit = async () => {
-        const nv = (inp?.value || "").trim();
-        if (!nv || !saveBtn) return;
-        if (nv === first.name) {
-          $("fx-modal")?.classList.add("hidden");
-          return;
-        }
-        saveBtn.disabled = true;
-        const r = await apiPost("/api/files/op", { op: "rename", paths: [first.path], name: nv });
-        saveBtn.disabled = false;
-        if (r && r.ok) {
-          cxSelected.clear();
-          $("fx-modal")?.classList.add("hidden");
-          showToast(t("cx.toast_renamed", { name: nv }));
-          await refreshCxCurrent();
-        } else {
-          showToast(r?.err || t("cx.err_rename"));
-        }
-      };
-      saveBtn?.addEventListener("click", submit);
-      inp?.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
-      setTimeout(() => {
-        if (!inp) return;
-        inp.focus();
-        const dot = !first.is_dir ? first.name.lastIndexOf(".") : -1;
-        inp.setSelectionRange(0, dot > 0 ? dot : first.name.length);
-      }, 40);
+      openRenamePrompt(first, "browse", () => cxSelected.clear());
     });
     $("cx-act-info")?.addEventListener("click", async () => {
       const paths = Array.from(cxSelected.keys());
@@ -3814,19 +4089,31 @@
     $("btn-go-analyze")?.addEventListener("click", () => setStorMode("analyze"));
     $("btn-go-clean")?.addEventListener("click", () => setStorMode("clean"));
     bindSeg("cx-home-tabs", "data-chtab", (ht) => { cxHomeTab = ht; renderCxHome(); });
-    $("btn-cx-restore-sel")?.addEventListener("click", async () => {
+    $("btn-cx-restore-sel")?.addEventListener("click", async function () {
       const paths = Array.from(cxSelected.keys());
-      if (!paths.length) return;
-      const r = await apiPost("/api/files/op", { op: "restore", paths });
-      if (r && r.ok) {
-        cxSelected.clear();
-        showToast(t("cx.toast_restored", { n: r.restored || paths.length }));
-        await refreshCxCurrent();
-      } else {
-        showToast(r?.err || "Restore failed");
+      if (!paths.length || fxOpInFlight) return;
+      fxOpInFlight = true;
+      this.disabled = true;
+      try {
+        const r = await apiPost("/api/files/op", { op: "restore", paths });
+        if (r && r.ok) {
+          cxSelected.clear();
+          showToast(t("cx.toast_restored", { n: r.restored || paths.length }));
+          await refreshCxCurrent();
+        } else if (r && (r.restored || 0) > 0) {
+          cxSelected.clear();
+          showToast(`${r.err || "Restore failed"} (${r.restored}/${paths.length})`);
+          await refreshCxCurrent();
+        } else {
+          showToast(r?.err || "Restore failed");
+        }
+      } finally {
+        this.disabled = false;
+        fxOpInFlight = false;
       }
     });
     $("btn-cx-empty-trash")?.addEventListener("click", () => {
+      if (fxOpInFlight) return;
       $("fx-modal-title").textContent = t("cx.empty_trash");
       $("fx-modal-body").innerHTML = `<div class="sheet-sec">
         <div class="cx-confirm-box">${escHtml(t("cx.empty_trash_confirm"))}</div>
@@ -3836,16 +4123,29 @@
         </div>
       </div>`;
       $("fx-modal")?.classList.remove("hidden");
-      $("btn-fx-et-cancel")?.addEventListener("click", () => $("fx-modal")?.classList.add("hidden"));
+      $("btn-fx-et-cancel")?.addEventListener("click", () => {
+        if (!fxOpInFlight) $("fx-modal")?.classList.add("hidden");
+      });
       $("btn-fx-et-go")?.addEventListener("click", async function () {
+        if (fxOpInFlight) return;
+        const cancelBtn = $("btn-fx-et-cancel");
+        fxOpInFlight = true;
         this.disabled = true;
-        const r = await apiPost("/api/files/op", { op: "empty_trash" });
-        this.disabled = false;
-        $("fx-modal")?.classList.add("hidden");
-        if (r && r.ok) {
-          cxSelected.clear();
-          showToast(t("cx.toast_trash_emptied"));
-          await refreshCxCurrent();
+        if (cancelBtn) cancelBtn.disabled = true;
+        try {
+          const r = await apiPost("/api/files/op", { op: "empty_trash" });
+          if (r && r.ok) {
+            cxSelected.clear();
+            $("fx-modal")?.classList.add("hidden");
+            showToast(t("cx.toast_trash_emptied"));
+            await refreshCxCurrent();
+          } else {
+            showToast(r?.err || t("cx.err_del"));
+          }
+        } finally {
+          this.disabled = false;
+          if (cancelBtn) cancelBtn.disabled = false;
+          fxOpInFlight = false;
         }
       });
     });
@@ -3870,42 +4170,66 @@
       openCxPath(dp);
     });
     $("btn-sa-cache")?.addEventListener("click", async function () {
-      if (!currentSaApp) return;
+      const target = currentSaApp;
+      if (!target || this.disabled) return;
       this.disabled = true;
-      const r = await ctl("clear_app_cache", currentSaApp.pkg);
-      this.disabled = false;
-      if (r && r.ok) {
-        showToast(t("sa.cache_cleared", { sz: fmtBytes((r.freed_kb || 0) * 1024) }));
-        await loadAnalyzeApps(true);
+      try {
+        const r = await ctl("clear_app_cache", target.pkg);
+        if (r && r.ok) {
+          showToast(t("sa.cache_cleared", { sz: fmtBytes((r.freed_kb || 0) * 1024) }));
+          await loadAnalyzeApps(true);
+        } else {
+          showToast(r?.err || t("toast.save_failed"));
+        }
+      } finally {
+        this.disabled = false;
       }
     });
     $("btn-sa-freeze")?.addEventListener("click", async function () {
-      if (!currentSaApp) return;
-      const act = currentSaApp.disabled ? "unfreeze" : "freeze";
+      const target = currentSaApp;
+      if (!target || this.disabled) return;
+      const act = target.disabled ? "unfreeze" : "freeze";
       this.disabled = true;
-      const r = await ctl("freeze_toggle", currentSaApp.pkg, act);
-      this.disabled = false;
-      if (r && r.ok) {
-        currentSaApp.disabled = !currentSaApp.disabled;
-        this.textContent = t(currentSaApp.disabled ? "sa.unfreeze" : "sa.freeze");
-        loadAnalyzeApps(true);
-      } else {
-        showToast(r?.err || "Action failed");
+      try {
+        const r = await ctl("freeze_toggle", target.pkg, act);
+        if (r && r.ok) {
+          target.disabled = !target.disabled;
+          if (currentSaApp && currentSaApp.pkg === target.pkg) {
+            this.textContent = t(target.disabled ? "sa.unfreeze" : "sa.freeze");
+          }
+          loadAnalyzeApps(true);
+        } else {
+          showToast(r?.err || "Action failed");
+        }
+      } finally {
+        if (currentSaApp && currentSaApp.pkg === target.pkg) {
+          this.disabled = !target.user_app;
+        } else {
+          this.disabled = false;
+        }
       }
     });
     $("btn-sa-stop")?.addEventListener("click", async function () {
-      if (!currentSaApp) return;
+      const target = currentSaApp;
+      if (!target || this.disabled) return;
       this.disabled = true;
-      const r = await apiPost("/api/memory/action", { action: "force_stop", pkg: currentSaApp.pkg });
-      this.disabled = false;
-      showToast(r && r.ok ? t("mem_v.stopped", { app: nicePkgLabel(currentSaApp.pkg) }) : (r?.err || "Stop failed"));
+      try {
+        const r = await apiPost("/api/memory/action", { action: "force_stop", pkg: target.pkg });
+        showToast(r && r.ok ? t("mem_v.stopped", { app: nicePkgLabel(target.pkg) }) : (r?.err || "Stop failed"));
+      } finally {
+        this.disabled = false;
+      }
     });
     $("btn-sa-export")?.addEventListener("click", async function () {
-      if (!currentSaApp) return;
+      const target = currentSaApp;
+      if (!target || this.disabled) return;
       this.disabled = true;
-      const r = await ctl("export_apk", currentSaApp.pkg);
-      this.disabled = false;
-      showToast(r && r.ok ? t("sa.export_ok", { path: r.path || "Download/Flow-APKs" }) : (r?.err || "Export failed"));
+      try {
+        const r = await ctl("export_apk", target.pkg);
+        showToast(r && r.ok ? t("sa.export_ok", { path: r.path || "Download/Flow-APKs" }) : (r?.err || "Export failed"));
+      } finally {
+        this.disabled = false;
+      }
     });
 
     $("btn-adb-update")?.addEventListener("click", async function () {
@@ -3940,24 +4264,50 @@
     $("ac-search")?.addEventListener("input", debounce(renderAppCtrlList, 90));
 
     $("chk-mg-boot")?.addEventListener("change", async function () {
-      if (!currentMgDetail) return;
-      const blk = this.checked ? 1 : 0;
-      const r = await ctl("appctrl_autostart", currentMgDetail.pkg, blk);
-      if (r && r.ok) {
-        showToast(t("guard.saved", { pkg: nicePkgLabel(currentMgDetail.pkg) }));
-        loadAppCtrlState(true);
-      } else {
-        this.checked = !this.checked;
-        showToast(r?.err || "Failed");
+      const target = currentMgDetail;
+      if (!target) return;
+      const checked = this.checked;
+      const blk = checked ? 1 : 0;
+      this.disabled = true;
+      try {
+        const r = await ctl("appctrl_autostart", target.pkg, blk);
+        const stillSame = currentMgDetail && currentMgDetail.pkg === target.pkg;
+        if (r && r.ok) {
+          target.autostart_blocked = !!blk;
+          showToast(t("guard.saved", { pkg: nicePkgLabel(target.pkg) }));
+          loadAppCtrlState(true);
+        } else {
+          if (stillSame) this.checked = !checked;
+          showToast(r?.err || "Failed");
+        }
+      } finally {
+        if (currentMgDetail && currentMgDetail.pkg === target.pkg) {
+          this.disabled = !!currentMgDetail.protected || !currentMgDetail.has_boot;
+        }
       }
     });
     const bindOpChk = (id, opKey) => {
       $(id)?.addEventListener("change", async function () {
-        if (!currentMgDetail) return;
-        const mode = this.checked ? "allow" : "ignore";
-        const r = await ctl("appctrl_op", currentMgDetail.pkg, opKey, mode);
-        if (r && r.ok) showToast(t("guard.saved", { pkg: nicePkgLabel(currentMgDetail.pkg) }));
-        else { this.checked = !this.checked; showToast(r?.err || "Failed"); }
+        const target = currentMgDetail;
+        if (!target) return;
+        const checked = this.checked;
+        const mode = checked ? "allow" : "ignore";
+        this.disabled = true;
+        try {
+          const r = await ctl("appctrl_op", target.pkg, opKey, mode);
+          const stillSame = currentMgDetail && currentMgDetail.pkg === target.pkg;
+          if (r && r.ok) {
+            target[opKey] = checked;
+            showToast(t("guard.saved", { pkg: nicePkgLabel(target.pkg) }));
+          } else {
+            if (stillSame) this.checked = !checked;
+            showToast(r?.err || "Failed");
+          }
+        } finally {
+          if (currentMgDetail && currentMgDetail.pkg === target.pkg) {
+            this.disabled = !!currentMgDetail.protected;
+          }
+        }
       });
     };
     bindOpChk("chk-mg-bg", "run_bg");
@@ -3965,17 +4315,26 @@
     bindOpChk("chk-mg-loc", "location");
     bindOpChk("chk-mg-wake", "wakelock");
     $("btn-mg-debloat")?.addEventListener("click", async function () {
-      if (!currentMgDetail) return;
-      const act = currentMgDetail.disabled ? "enable" : "disable";
+      const target = currentMgDetail;
+      if (!target || this.disabled) return;
+      const act = target.disabled ? "enable" : "disable";
       this.disabled = true;
-      const r = await ctl("appctrl_debloat", currentMgDetail.pkg, act);
-      this.disabled = false;
-      if (r && r.ok) {
-        currentMgDetail.disabled = !currentMgDetail.disabled;
-        this.textContent = t(currentMgDetail.disabled ? "guard.enable_pkg" : "guard.disable_pkg");
-        loadAppCtrlState(true);
-      } else {
-        showToast(r?.err || "Protected");
+      try {
+        const r = await ctl("appctrl_debloat", target.pkg, act);
+        const stillSame = currentMgDetail && currentMgDetail.pkg === target.pkg;
+        if (r && r.ok) {
+          target.disabled = !target.disabled;
+          if (stillSame) this.textContent = t(target.disabled ? "guard.enable_pkg" : "guard.disable_pkg");
+          loadAppCtrlState(true);
+        } else {
+          showToast(r?.err || "Protected");
+        }
+      } finally {
+        if (currentMgDetail && currentMgDetail.pkg === target.pkg) {
+          this.disabled = !!currentMgDetail.protected && !currentMgDetail.disabled;
+        } else {
+          this.disabled = false;
+        }
       }
     });
 
@@ -4002,9 +4361,10 @@
     bindRange("rng-lim-stop", "lbl-lim-stop", "%", "charge_limit_stop", async (stopV) => {
       await saveConf("charge_limit_stop", stopV);
       const resEl = $("rng-lim-res");
-      if (resEl && Number(resEl.value) > stopV - 2) {
+      const curRes = Number(resEl ? resEl.value : (lastStateData?.config?.charge_limit_resume ?? 70));
+      if (curRes > stopV - 2) {
         const fixed = Math.max(20, stopV - 2);
-        resEl.value = fixed;
+        if (resEl) resEl.value = fixed;
         setText("lbl-lim-res", `${fixed}%`);
         if (lastStateData?.config) lastStateData.config.charge_limit_resume = fixed;
         await saveConf("charge_limit_resume", fixed);
@@ -4120,18 +4480,22 @@
 
     // Actions
     $("btn-full-once")?.addEventListener("click", async () => {
+      const fullBtn = $("btn-full-once");
+      if (!fullBtn || fullBtn.disabled) return;
       const next = fullOnceActive ? 0 : 1;
-      const r = await ctl("charge_full_once", next);
-      if (r && r.ok) {
-        fullOnceActive = !!r.full_once;
-        const fullBtn = $("btn-full-once");
-        if (fullBtn) {
+      fullBtn.disabled = true;
+      try {
+        const r = await ctl("charge_full_once", next);
+        if (r && r.ok) {
+          fullOnceActive = !!r.full_once;
           fullBtn.classList.toggle("active-ok", fullOnceActive);
           fullBtn.textContent = t(fullOnceActive ? "chg.full_once_cancel" : "chg.full_once");
+          showToast(t(fullOnceActive ? "chg.full_once_on_toast" : "chg.full_once_off_toast"));
+        } else {
+          showToast(t("chg.full_once_err"));
         }
-        showToast(t(fullOnceActive ? "chg.full_once_on_toast" : "chg.full_once_off_toast"));
-      } else {
-        showToast(t("chg.full_once_err"));
+      } finally {
+        fullBtn.disabled = false;
       }
     });
 
@@ -4246,23 +4610,44 @@
         setActiveSeg("kcal-preset-seg", "data-kp", "custom");
       });
     });
+    const setKcalUiBusy = (busy) => {
+      if ($("btn-apply-kcal")) $("btn-apply-kcal").disabled = busy;
+      $("kcal-preset-seg")?.querySelectorAll("button").forEach((b) => { b.disabled = busy; });
+    };
+    let kcalInFlight = false;
     bindSeg("kcal-preset-seg", "data-kp", async (v) => {
+      if (kcalInFlight) return;
+      kcalInFlight = true;
+      setKcalUiBusy(true);
       const p = KCAL_PRESETS[v] || KCAL_PRESETS.stock;
       kcalDirty = false;
       p.forEach((val, idx) => {
         if ($(kRngs[idx])) $(kRngs[idx]).value = val;
         setText(kLbls[idx], val);
       });
-      const r = await ctl("set_kcal", ...p, v);
-      if (r && r.ok) showToast(t("kcal.toast_preset", { name: v }));
-      else showToast(t((r?.err === "kcal_unsupported" || r?.err === "unsupported") ? "kcal.toast_unsup" : "kcal.toast_err"));
+      try {
+        const r = await ctl("set_kcal", ...p, v);
+        if (r && r.ok) showToast(t("kcal.toast_preset", { name: v }));
+        else showToast(t((r?.err === "kcal_unsupported" || r?.err === "unsupported") ? "kcal.toast_unsup" : "kcal.toast_err"));
+      } finally {
+        setKcalUiBusy(false);
+        kcalInFlight = false;
+      }
     });
     $("btn-apply-kcal")?.addEventListener("click", async () => {
+      if (kcalInFlight) return;
+      kcalInFlight = true;
+      setKcalUiBusy(true);
       const vals = kRngs.map((id) => $(id)?.value || 255);
       kcalDirty = false;
-      const r = await ctl("set_kcal", ...vals, "custom");
-      if (r && r.ok) showToast(t("kcal.toast_applied"));
-      else showToast(t((r?.err === "kcal_unsupported" || r?.err === "unsupported") ? "kcal.toast_unsup" : "kcal.toast_err"));
+      try {
+        const r = await ctl("set_kcal", ...vals, "custom");
+        if (r && r.ok) showToast(t("kcal.toast_applied"));
+        else showToast(t((r?.err === "kcal_unsupported" || r?.err === "unsupported") ? "kcal.toast_unsup" : "kcal.toast_err"));
+      } finally {
+        setKcalUiBusy(false);
+        kcalInFlight = false;
+      }
     });
 
     // Hibernator Now + Search
@@ -4353,59 +4738,82 @@
     $("btn-bypass-info")?.addEventListener("click", (e) => { e.stopPropagation(); $("bypass-modal")?.classList.remove("hidden"); });
     $("btn-close-bypass")?.addEventListener("click", () => $("bypass-modal")?.classList.add("hidden"));
     $("btn-close-app")?.addEventListener("click", () => $("app-modal")?.classList.add("hidden"));
-    $("btn-close-fx")?.addEventListener("click", () => $("fx-modal")?.classList.add("hidden"));
+    $("btn-close-fx")?.addEventListener("click", () => {
+      if (!fxOpInFlight) $("fx-modal")?.classList.add("hidden");
+    });
     $("btn-close-stor-app")?.addEventListener("click", () => $("modal-stor-app")?.classList.add("hidden"));
     $("btn-close-guard-app")?.addEventListener("click", () => $("modal-guard-app")?.classList.add("hidden"));
     ["settings-modal", "bypass-modal", "app-modal", "fx-modal", "modal-stor-app", "modal-guard-app"].forEach((id) => {
       $(id)?.addEventListener("click", function (e) {
-        if (e.target === this) this.classList.add("hidden");
+        if (e.target === this) {
+          if (id === "fx-modal" && fxOpInFlight) return;
+          this.classList.add("hidden");
+        }
       });
     });
 
     bindSeg("lang-seg", "data-lang", (v) => applyLang(v, true));
     bindSeg("theme-seg", "data-th", (v) => applyTheme(v));
 
+    let backupInFlight = false;
+    const setBackupBusy = (busy) => {
+      if ($("btn-export")) $("btn-export").disabled = busy;
+      if ($("btn-import")) $("btn-import").disabled = busy;
+    };
     $("btn-export")?.addEventListener("click", async () => {
-      const btn = $("btn-export");
-      if (btn) btn.disabled = true;
-      const r = await ctl("export_config");
-      if (btn) btn.disabled = false;
-      const res = $("backup-result");
-      if (res) {
-        res.className = "result-banner " + (r && r.ok ? "ok" : "err");
-        res.innerHTML = r && r.ok
-          ? t("bak.exported", { path: escHtml(r.path || ""), keys: r.keys || 0, games: r.games || 0, hib: r.hib_apps ?? r.hibernator ?? 0 })
-          : escHtml(t("bak.export_err", { err: r?.err || "unknown" }));
+      if (backupInFlight) return;
+      backupInFlight = true;
+      setBackupBusy(true);
+      try {
+        const r = await ctl("export_config");
+        const res = $("backup-result");
+        if (res) {
+          res.className = "result-banner " + (r && r.ok ? "ok" : "err");
+          res.innerHTML = r && r.ok
+            ? t("bak.exported", { path: escHtml(r.path || ""), keys: r.keys || 0, games: r.games || 0, hib: r.hib_apps ?? r.hibernator ?? 0 })
+            : escHtml(t("bak.export_err", { err: r?.err || "unknown" }));
+        }
+      } finally {
+        setBackupBusy(false);
+        backupInFlight = false;
       }
     });
     $("btn-import")?.addEventListener("click", async () => {
-      const btn = $("btn-import");
-      if (btn) btn.disabled = true;
-      const r = await ctl("import_config");
-      if (btn) btn.disabled = false;
-      const res = $("backup-result");
-      if (res) {
-        res.className = "result-banner " + (r && r.ok ? "ok" : "err");
-        res.innerHTML = r && r.ok
-          ? t("bak.imported", { keys: r.restored_keys || 0, games: r.restored_games || 0, hib: r.restored_hib || 0 })
-          : escHtml(t((r?.err === "backup_not_found" || r?.err === "missing") ? "bak.import_missing" : "bak.import_err", { err: r?.err || "unknown" }));
-      }
-      if (r && r.ok) {
-        tuningPopulated = false;
-        kcalDirty = false;
-        gameStateCache = null;
-        hibStateCache = null;
-        dozeCache = null;
-        guardAdbCache = null;
-        guardFwCache = null;
-        guardAcCache = null;
-        const st = await apiGet("/api/state");
-        if (st && st.ok) applyState(st);
+      if (backupInFlight) return;
+      backupInFlight = true;
+      setBackupBusy(true);
+      try {
+        const r = await ctl("import_config");
+        const res = $("backup-result");
+        if (res) {
+          res.className = "result-banner " + (r && r.ok ? "ok" : "err");
+          res.innerHTML = r && r.ok
+            ? t("bak.imported", { keys: r.restored_keys || 0, games: r.restored_games || 0, hib: r.restored_hib || 0 })
+            : escHtml(t((r?.err === "backup_not_found" || r?.err === "missing") ? "bak.import_missing" : "bak.import_err", { err: r?.err || "unknown" }));
+        }
+        if (r && r.ok) {
+          tuningPopulated = false;
+          kcalDirty = false;
+          gameStateCache = null;
+          hibStateCache = null;
+          dozeCache = null;
+          guardAdbCache = null;
+          guardFwCache = null;
+          guardAcCache = null;
+          anAppsCache = null;
+          cleanScanCache = null;
+          storBreakCache = null;
+          const st = await apiGet("/api/state");
+          if (st && st.ok) applyState(st);
+        }
+      } finally {
+        setBackupBusy(false);
+        backupInFlight = false;
       }
     });
     $("btn-copy-diag")?.addEventListener("click", async () => {
       const payload = JSON.stringify({
-        version: lastStateData?.version || "v2.5.0",
+        version: lastStateData?.version || "v2.5.1",
         device: lastStateData?.device,
         sdk: lastStateData?.sdk_int,
         kernel: lastStateData?.kernel_version,
@@ -4454,13 +4862,27 @@
     liveTimer = setTimeout(liveTick, intervalMs);
   }
 
+  function onAppForegrounded() {
+    alive = true;
+    clearTimeout(liveTimer);
+    liveTick();
+    const now = Date.now();
+    if (now - lastVisStateRefreshTs > 3000) {
+      lastVisStateRefreshTs = now;
+      apiGet("/api/state").then((st) => { if (st && st.ok) applyState(st); }).catch(() => {});
+    }
+  }
+
+  window.addEventListener("pageshow", (e) => {
+    if (!document.hidden) onAppForegrounded();
+  });
+
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       clearTimeout(liveTimer);
       liveTimer = null;
-    } else if (alive) {
-      clearTimeout(liveTimer);
-      liveTick();
+    } else {
+      onAppForegrounded();
     }
   });
 

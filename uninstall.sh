@@ -49,11 +49,18 @@ fi
 for _ipt in /system/bin/iptables /system/bin/ip6tables; do
     [ -x "$_ipt" ] || continue
     while "$_ipt" -w 2 -D OUTPUT -j flow_fw 2>/dev/null; do :; done
+    while "$_ipt" -w 2 -D OUTPUT -j flow_fw_new 2>/dev/null; do :; done
     "$_ipt" -w 2 -F flow_fw 2>/dev/null || true
     "$_ipt" -w 2 -X flow_fw 2>/dev/null || true
+    "$_ipt" -w 2 -F flow_fw_new 2>/dev/null || true
+    "$_ipt" -w 2 -X flow_fw_new 2>/dev/null || true
 done
-while grep -q ' /system/etc/hosts ' /proc/mounts 2>/dev/null; do
-    (nsenter -t 1 -m umount -l /system/etc/hosts 2>/dev/null || umount -l /system/etc/hosts 2>/dev/null) || break
+_um_m="/proc/1/mounts"
+[ -r "$_um_m" ] || _um_m="/proc/mounts"
+_um_i=0
+while grep -q ' /system/etc/hosts ' "$_um_m" 2>/dev/null && [ "$_um_i" -lt 6 ]; do
+    (nsenter -t 1 -m -- umount -l /system/etc/hosts 2>/dev/null || umount -l /system/etc/hosts 2>/dev/null) || break
+    _um_i=$((_um_i + 1))
 done
 
 # Restore stock charging state without hardcoding device current or charger node
@@ -130,9 +137,14 @@ fi
 # uninstall.sh normally executes during post-fs-data before system_server/pm/settings exist.
 # Detach post-boot cleanup so framework reverts, receiver re-enables, and APK uninstall reliably execute.
 (
+    trap '' HUP
     _bw=0
-    while [ "$_bw" -lt 120 ]; do
-        [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && pm path android >/dev/null 2>&1 && break
+    _pm_ok=0
+    while [ "$_bw" -lt 300 ]; do
+        if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && pm path android >/dev/null 2>&1; then
+            _pm_ok=1
+            break
+        fi
         sleep 1
         _bw=$((_bw + 1))
     done
@@ -200,5 +212,6 @@ fi
     settings put global wifi_scan_always_enabled 1 >/dev/null 2>&1 || true
     settings put global ble_scan_always_enabled 1 >/dev/null 2>&1 || true
 
-    rm -rf "$SNAP_DIR" /data/adb/flow_engine
+    rm -rf /data/adb/flow_engine
+    [ "$_pm_ok" = "1" ] && rm -rf "$SNAP_DIR"
 ) </dev/null >/dev/null 2>&1 &

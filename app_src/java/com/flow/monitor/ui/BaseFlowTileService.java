@@ -9,13 +9,15 @@ import org.json.JSONObject;
 import java.lang.reflect.Method;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Shared base class for all on-demand Flow Engine Quick Settings tiles.
  * Binds only when QS panel is open (0% CPU & 0 RAM when closed).
  */
 public abstract class BaseFlowTileService extends TileService {
-    protected static final ExecutorService QS_EXEC = Executors.newSingleThreadExecutor();
+    protected static final ExecutorService QS_EXEC = Executors.newFixedThreadPool(3);
+    private final AtomicBoolean mBusy = new AtomicBoolean(false);
     private static final String PREFS_NAME = "flow_qs_prefs";
     private static final long QS_CACHE_TTL_MS = 800L;
     private static final Object sQsLock = new Object();
@@ -59,9 +61,14 @@ public abstract class BaseFlowTileService extends TileService {
         }
         String raw = FlowIpcClient.request(getApplicationContext(), "GET", "/api/qs/state", null);
         if (raw != null && raw.length() > 2) {
-            synchronized (sQsLock) {
-                sCachedQsRaw = raw;
-                sCachedQsTs = System.currentTimeMillis();
+            try {
+                if (new JSONObject(raw).optBoolean("ok", false)) {
+                    synchronized (sQsLock) {
+                        sCachedQsRaw = raw;
+                        sCachedQsTs = System.currentTimeMillis();
+                    }
+                }
+            } catch (Exception ignored) {
             }
         }
         return raw;
@@ -136,6 +143,9 @@ public abstract class BaseFlowTileService extends TileService {
         if (curTile == null || curTile.getState() == Tile.STATE_UNAVAILABLE) {
             return;
         }
+        if (!mBusy.compareAndSet(false, true)) {
+            return;
+        }
         final int prevState = curTile.getState();
         int nextState = (prevState == Tile.STATE_ACTIVE)
                 ? Tile.STATE_INACTIVE : Tile.STATE_ACTIVE;
@@ -149,38 +159,45 @@ public abstract class BaseFlowTileService extends TileService {
 
         final String key = getTileKey();
         final String pref = getPreferredParam();
-        QS_EXEC.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    JSONObject req = new JSONObject();
-                    req.put("tile", key);
-                    if (pref != null && pref.length() > 0) {
-                        req.put("preferred", pref);
-                    }
-                    String togRaw = FlowIpcClient.request(getApplicationContext(), "POST", "/api/qs/toggle", req.toString());
-                    JSONObject togObj = new JSONObject(togRaw);
-                    if (!togObj.optBoolean("ok", false)) {
-                        revertTileState(prevState);
-                        return;
-                    }
-                    // Give daemon main loop a brief tick to apply & sync QS snapshot, then refresh
-                    Thread.sleep(60);
-                    String raw = fetchQsStateCached(true);
-                    JSONObject obj = new JSONObject(raw);
-                    Tile tile = getQsTile();
-                    if (tile != null) {
-                        if (obj.optBoolean("ok", false)) {
-                            renderFromState(tile, obj);
-                            tile.updateTile();
-                        } else {
-                            revertTileState(prevState);
+        try {
+            QS_EXEC.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        JSONObject req = new JSONObject();
+                        req.put("tile", key);
+                        if (pref != null && pref.length() > 0) {
+                            req.put("preferred", pref);
                         }
+                        String togRaw = FlowIpcClient.request(getApplicationContext(), "POST", "/api/qs/toggle", req.toString());
+                        JSONObject togObj = new JSONObject(togRaw);
+                        if (!togObj.optBoolean("ok", false)) {
+                            revertTileState(prevState);
+                            return;
+                        }
+                        // Give daemon main loop a brief tick to apply & sync QS snapshot, then refresh
+                        Thread.sleep(60);
+                        String raw = fetchQsStateCached(true);
+                        JSONObject obj = new JSONObject(raw);
+                        Tile tile = getQsTile();
+                        if (tile != null) {
+                            if (obj.optBoolean("ok", false)) {
+                                renderFromState(tile, obj);
+                                tile.updateTile();
+                            } else {
+                                revertTileState(prevState);
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        revertTileState(prevState);
+                    } finally {
+                        mBusy.set(false);
                     }
-                } catch (Exception ignored) {
-                    revertTileState(prevState);
                 }
-            }
-        });
+            });
+        } catch (Throwable t) {
+            mBusy.set(false);
+            revertTileState(prevState);
+        }
     }
 }

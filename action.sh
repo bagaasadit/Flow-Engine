@@ -15,8 +15,8 @@ KVER="$(uname -r)"
 echo "Kernel : $KVER"
 
 PID_FILE="/data/adb/flow_engine/run/flow_engined.pid"
-DPID="$(cat "$PID_FILE" 2>/dev/null | tr -d '\r\n')"
-if [ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null; then
+DPID="$(cat "$PID_FILE" 2>/dev/null | tr -dc '0-9')"
+if [ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null && [ -r "/proc/$DPID/cmdline" ] && tr '\0' ' ' < "/proc/$DPID/cmdline" 2>/dev/null | grep -q "flow_engined"; then
     echo "Engine : Running (PID $DPID)"
 else
     echo "Engine : Starting..."

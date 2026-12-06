@@ -32,15 +32,24 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.URLEncoder;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends Activity {
     private static final ExecutorService API_POOL = Executors.newFixedThreadPool(6);
+    private static final Semaphore MEDIA_SEM = new Semaphore(4);
+    private static final AtomicInteger sOpenSeq = new AtomicInteger(0);
+    private static final Set<String> sActiveOpenDirs = Collections.synchronizedSet(new HashSet<String>());
     private WebView mWebView;
     private String mPendingRoute = "";
     private int mInsetTopDp = 0;
@@ -52,6 +61,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        FlowAlertReceiver.ensureAllChannels(this);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         applyBarTheme(false);
 
@@ -91,6 +101,16 @@ public class MainActivity extends Activity {
                         if (ins != null) {
                             topPx = ins.getClass().getField("top").getInt(ins);
                             botPx = ins.getClass().getField("bottom").getInt(ins);
+                        }
+                        try {
+                            int ime = ((Integer) typeCls.getMethod("ime").invoke(null)).intValue();
+                            Object imeIns = insets.getClass().getMethod("getInsets", int.class)
+                                    .invoke(insets, Integer.valueOf(ime));
+                            if (imeIns != null) {
+                                int imeBot = imeIns.getClass().getField("bottom").getInt(imeIns);
+                                if (imeBot > botPx) botPx = imeBot;
+                            }
+                        } catch (Throwable ignoredIme) {
                         }
                     } catch (Throwable ignored) {
                     }
@@ -192,7 +212,17 @@ public class MainActivity extends Activity {
                     new InvocationHandler() {
                         @Override
                         public Object invoke(Object proxy, Method method, Object[] args) {
-                            if (method != null && "onBackInvoked".equals(method.getName())) {
+                            String mName = (method != null) ? method.getName() : "";
+                            if ("hashCode".equals(mName)) {
+                                return Integer.valueOf(System.identityHashCode(proxy));
+                            }
+                            if ("equals".equals(mName)) {
+                                return Boolean.valueOf(args != null && args.length > 0 && proxy == args[0]);
+                            }
+                            if ("toString".equals(mName)) {
+                                return "FlowOnBackInvokedCallback";
+                            }
+                            if ("onBackInvoked".equals(mName)) {
                                 handleBackNavigation(true);
                             }
                             return null;
@@ -270,24 +300,28 @@ public class MainActivity extends Activity {
     }
 
     private void pushInsetsToJs() {
-        if (mWebView == null) return;
+        final WebView wv = mWebView;
+        if (wv == null) return;
         final String js = "document.documentElement.style.setProperty('--sat','" + mInsetTopDp + "px');"
                 + "document.documentElement.style.setProperty('--sab','" + mInsetBotDp + "px');";
-        mWebView.post(new Runnable() {
+        wv.post(new Runnable() {
             @Override
             public void run() {
-                mWebView.evaluateJavascript(js, null);
+                if (mWebView == null || mWebView != wv) return;
+                wv.evaluateJavascript(js, null);
             }
         });
     }
 
     private void navigateJs(final String route) {
-        if (mWebView == null || route == null || route.length() == 0) return;
+        final WebView wv = mWebView;
+        if (wv == null || route == null || route.length() == 0) return;
         final String safe = route.replace("\\", "").replace("'", "");
-        mWebView.post(new Runnable() {
+        wv.post(new Runnable() {
             @Override
             public void run() {
-                mWebView.evaluateJavascript("if(window.__flowNavigate)window.__flowNavigate('" + safe + "');", null);
+                if (mWebView == null || mWebView != wv) return;
+                wv.evaluateJavascript("if(window.__flowNavigate)window.__flowNavigate('" + safe + "');", null);
             }
         });
     }
@@ -348,10 +382,38 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    private static void deleteRecursiveCompat(File f) {
+        if (f == null) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (int i = 0; i < children.length; i++) {
+                    deleteRecursiveCompat(children[i]);
+                }
+            }
+        }
+        f.delete();
+    }
+
     private WebResourceResponse buildMediaResponse(String apiPath, String mimeType) {
-        byte[] bytes = FlowIpcClient.requestBytes(getApplicationContext(), apiPath);
         Map<String, String> hdrs = new HashMap<String, String>();
         hdrs.put("Access-Control-Allow-Origin", "*");
+        boolean acquired = false;
+        try {
+            acquired = MEDIA_SEM.tryAcquire(8, TimeUnit.SECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        if (!acquired) {
+            return new WebResourceResponse("text/plain", "utf-8", 503, "Service Unavailable", hdrs,
+                    new ByteArrayInputStream(new byte[0]));
+        }
+        byte[] bytes;
+        try {
+            bytes = FlowIpcClient.requestBytes(getApplicationContext(), apiPath);
+        } finally {
+            MEDIA_SEM.release();
+        }
         if (bytes != null && bytes.length > 16) {
             hdrs.put("Cache-Control", "public, max-age=86400");
             return new WebResourceResponse(mimeType, null, 200, "OK", hdrs,
@@ -479,85 +541,103 @@ public class MainActivity extends Activity {
                     }
                     File openDir = new File(getCacheDir(), "open");
                     if (!openDir.exists()) openDir.mkdirs();
-                    File[] old = openDir.listFiles();
-                    if (old != null && old.length > 8) {
-                        Arrays.sort(old, new Comparator<File>() {
-                            @Override
-                            public int compare(File a, File b) {
-                                return Long.compare(a.lastModified(), b.lastModified());
-                            }
-                        });
-                        long cutoff = System.currentTimeMillis() - 1800000L;
-                        for (int i = 0; i < old.length; i++) {
-                            if (i < old.length - 8 || old[i].lastModified() < cutoff) {
-                                old[i].delete();
-                            }
-                        }
-                    }
 
-                    int slash = filePath.lastIndexOf('/');
-                    String rawBase = (slash >= 0 && slash + 1 < filePath.length()) ? filePath.substring(slash + 1) : "file";
-                    String safeBase = rawBase.replaceAll("[^a-zA-Z0-9._-]", "_");
-                    if (safeBase.length() == 0 || ".".equals(safeBase) || "..".equals(safeBase)) safeBase = "file";
-                    if (safeBase.length() > 96) safeBase = safeBase.substring(safeBase.length() - 96);
-                    File dest = new File(openDir, safeBase);
-                    if (dest.exists()) dest.delete();
-
-                    String enc;
+                    final String dirName = System.currentTimeMillis() + "_" + sOpenSeq.incrementAndGet();
+                    sActiveOpenDirs.add(dirName);
+                    File subDir = new File(openDir, dirName);
                     try {
-                        enc = URLEncoder.encode(filePath, "UTF-8");
-                    } catch (Exception e) {
-                        resolveJsCallback(cbId, "{\"ok\":false,\"err\":\"encode_failed\"}");
-                        return;
-                    }
-                    if (!FlowIpcClient.downloadToFile(getApplicationContext(), "/api/files/raw?path=" + enc, dest)) {
-                        if (dest.exists()) dest.delete();
-                        resolveJsCallback(cbId, "{\"ok\":false,\"err\":\"download_failed\"}");
-                        return;
-                    }
-
-                    String mime = (mimeType != null && mimeType.length() > 0) ? mimeType : "";
-                    if (mime.length() == 0) {
-                        int dot = safeBase.lastIndexOf('.');
-                        if (dot >= 0 && dot + 1 < safeBase.length()) {
-                            String ext = safeBase.substring(dot + 1).toLowerCase(Locale.US);
-                            String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-                            if (m != null) mime = m;
-                        }
-                    }
-                    if (mime.length() == 0) mime = "*/*";
-
-                    final Uri uri = Uri.parse("content://" + FlowFileProvider.AUTHORITY + "/" + Uri.encode(safeBase));
-                    final String finalMime = mime;
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            try {
-                                Intent i = new Intent(Intent.ACTION_VIEW);
-                                i.setDataAndType(uri, finalMime);
-                                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                                startActivity(i);
-                                resolveJsCallback(cbId, "{\"ok\":true}");
-                            } catch (Exception e) {
-                                try {
-                                    Intent fb = new Intent(Intent.ACTION_VIEW);
-                                    fb.setDataAndType(uri, "*/*");
-                                    fb.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                                    startActivity(fb);
-                                    resolveJsCallback(cbId, "{\"ok\":true}");
-                                } catch (Exception e2) {
-                                    resolveJsCallback(cbId, "{\"ok\":false,\"err\":\"no_viewer_app\"}");
+                        File[] old = openDir.listFiles();
+                        if (old != null && old.length > 8) {
+                            Arrays.sort(old, new Comparator<File>() {
+                                @Override
+                                public int compare(File a, File b) {
+                                    return Long.compare(a.lastModified(), b.lastModified());
+                                }
+                            });
+                            long cutoff = System.currentTimeMillis() - 1800000L;
+                            for (int i = 0; i < old.length; i++) {
+                                String oldName = old[i].getName();
+                                if (sActiveOpenDirs.contains(oldName)) continue;
+                                if (i < old.length - 8 || old[i].lastModified() < cutoff) {
+                                    deleteRecursiveCompat(old[i]);
                                 }
                             }
                         }
-                    });
+
+                        if (!subDir.exists()) subDir.mkdirs();
+                        int slash = filePath.lastIndexOf('/');
+                        String rawBase = (slash >= 0 && dotSafeIdx(slash, filePath)) ? filePath.substring(slash + 1) : "file";
+                        String safeBase = rawBase.replaceAll("[^a-zA-Z0-9._-]", "_");
+                        if (safeBase.length() == 0 || ".".equals(safeBase) || "..".equals(safeBase)) safeBase = "file";
+                        if (safeBase.length() > 96) safeBase = safeBase.substring(safeBase.length() - 96);
+                        File dest = new File(subDir, safeBase);
+                        if (dest.exists()) dest.delete();
+
+                        String enc;
+                        try {
+                            enc = URLEncoder.encode(filePath, "UTF-8");
+                        } catch (Exception e) {
+                            deleteRecursiveCompat(subDir);
+                            resolveJsCallback(cbId, "{\"ok\":false,\"err\":\"encode_failed\"}");
+                            return;
+                        }
+                        if (!FlowIpcClient.downloadToFile(getApplicationContext(), "/api/files/raw?path=" + enc, dest)) {
+                            deleteRecursiveCompat(subDir);
+                            resolveJsCallback(cbId, "{\"ok\":false,\"err\":\"download_failed\"}");
+                            return;
+                        }
+
+                        String mime = (mimeType != null && mimeType.length() > 0) ? mimeType : "";
+                        if (mime.length() == 0) {
+                            int dot = safeBase.lastIndexOf('.');
+                            if (dot >= 0 && dot + 1 < safeBase.length()) {
+                                String ext = safeBase.substring(dot + 1).toLowerCase(Locale.US);
+                                String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                                if (m != null) mime = m;
+                            }
+                        }
+                        if (mime.length() == 0) mime = "*/*";
+
+                        final Uri uri = Uri.parse("content://" + FlowFileProvider.AUTHORITY + "/" + dirName + "/" + Uri.encode(safeBase));
+                        final String finalMime = mime;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    Intent i = new Intent(Intent.ACTION_VIEW);
+                                    i.setDataAndType(uri, finalMime);
+                                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    startActivity(i);
+                                    resolveJsCallback(cbId, "{\"ok\":true}");
+                                } catch (Exception e) {
+                                    try {
+                                        Intent fb = new Intent(Intent.ACTION_VIEW);
+                                        fb.setDataAndType(uri, "*/*");
+                                        fb.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                                        startActivity(fb);
+                                        resolveJsCallback(cbId, "{\"ok\":true}");
+                                    } catch (Exception e2) {
+                                        resolveJsCallback(cbId, "{\"ok\":false,\"err\":\"no_viewer_app\"}");
+                                    }
+                                }
+                            }
+                        });
+                    } finally {
+                        sActiveOpenDirs.remove(dirName);
+                    }
+                }
+
+                private boolean dotSafeIdx(int slash, String p) {
+                    return slash >= 0 && slash + 1 < p.length();
                 }
             });
         }
 
         @JavascriptInterface
         public String getInitialTab() {
-            return (mPendingRoute != null) ? mPendingRoute : "";
+            String r = (mPendingRoute != null) ? mPendingRoute : "";
+            mPendingRoute = "";
+            return r;
         }
 
         @JavascriptInterface

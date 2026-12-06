@@ -1,7 +1,7 @@
 id=flow_engine
 name=Flow Engine
-version=v2.5.0
-versionCode=250
+version=v2.5.1
+versionCode=251
 author=bagaasadit
 description=Universal Root Performance & Battery Ecosystem — Companion App, 5 Quick Settings Tiles, 1 Hz Live Telemetry, Memory Inspector, Storage Explorer & Smart Cleaner, Per-App Firewall, System Adblock, App Control & RRO Physics.
 updateJson=https://raw.githubusercontent.com/bagaasadit/Flow-Engine/main/update.json
