@@ -47,7 +47,7 @@ if [ -f "$APK_SRC" ]; then
     (
         COMP_PKG="com.flow.monitor.ui"
         TARGET_VC="$(sed -n 's/^versionCode=//p' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | tr -dc '0-9')"
-        [ -n "$TARGET_VC" ] || TARGET_VC=251
+        [ -n "$TARGET_VC" ] || TARGET_VC=252
         _w=0
         while [ "$_w" -lt 150 ]; do
             if [ -d /data/user/0/android ] && pm path android >/dev/null 2>&1; then

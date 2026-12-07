@@ -519,7 +519,7 @@ public class FlowAppMeta {
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(45000);
-                conn.setRequestProperty("User-Agent", "FlowEngine/2.5.1");
+                conn.setRequestProperty("User-Agent", "FlowEngine/2.5.2");
                 int code = conn.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String loc = conn.getHeaderField("Location");

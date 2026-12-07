@@ -2299,6 +2299,51 @@ body.theme-light .cx-an-bar {
   color: var(--ok);
   margin-bottom: 4px;
 }
+.cln-dup-keep-box {
+  padding-bottom: 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.cln-dup-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: var(--r-pill);
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+.cln-dup-tag.keep {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.cln-dup-tag.copy {
+  background: rgba(245, 158, 11, 0.16);
+  color: #F59E0B;
+}
+body.theme-light .cln-dup-tag.copy {
+  background: #FEF3C7;
+  color: #D97706;
+}
+.cln-dup-path {
+  font-size: 11px;
+  color: var(--text-soft);
+  word-break: break-all;
+  line-height: 1.35;
+  margin-top: 2px;
+}
+.cln-dup-meta {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.cln-dup-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  text-align: center;
+  padding: 6px 4px 2px;
+}
 
 .guard-meta-row {
   display: flex;

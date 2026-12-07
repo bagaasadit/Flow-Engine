@@ -27,7 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FLOW_ENGINE_VERSION "v2.5.1"
+#define FLOW_ENGINE_VERSION "v2.5.2"
 #define APP_LABELS_PATH "/data/adb/flow_engine/run/app_labels.json"
 #define APP_ICONS_DIR "/data/adb/flow_engine/run/icons"
 #define THUMBS_DIR "/data/adb/flow_engine/run/thumbs"
@@ -8588,14 +8588,6 @@ static int cmp_diskapp_total_desc(const void *a, const void *b) {
     return strcmp(da->pkg, db->pkg);
 }
 
-static int cmp_diskapp_cache_desc(const void *a, const void *b) {
-    const DiskApp *da = (const DiskApp *)a;
-    const DiskApp *db = (const DiskApp *)b;
-    if (db->cache_b > da->cache_b) return 1;
-    if (db->cache_b < da->cache_b) return -1;
-    return strcmp(da->pkg, db->pkg);
-}
-
 static int find_diskapp_idx(const DiskApp *arr, int cnt, const char *pkg) {
     if (!pkg || !pkg[0]) return -1;
     for (int i = 0; i < cnt; i++) {
@@ -8965,7 +8957,42 @@ typedef struct {
     int dup_cnt;
 } CleanWalkState;
 
-static void walk_clean_tree(const char *dir, const char *vroot, int depth, int in_dl,
+static int is_dup_allowed_ext(const char *name) {
+    if (!name || !name[0]) return 0;
+    const char *dot = strrchr(name, '.');
+    if (!dot || !dot[1]) return 0;
+    const char *ext = dot + 1;
+    static const char *const allowed[] = {
+        "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "dng",
+        "mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp", "flv",
+        "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma",
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub", "cbz", "cbr", "txt", "csv",
+        "zip", "rar", "7z", "tar", "gz",
+        "apk", "apks", "xapk", "apkm",
+        NULL
+    };
+    for (int i = 0; allowed[i]; i++) {
+        if (strcasecmp(ext, allowed[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int is_dup_skip_dir(const char *name) {
+    if (!name || !name[0]) return 1;
+    if (name[0] == '.') return 1;
+    static const char *const skip_dirs[] = {
+        "Joiplay", "renpy", "RPGM", "PPSSPP", "PSP", "RetroArch",
+        "Dolphin", "Citra", "Yuzu", "AetherSX2", "NetherSX2", "Winlator", "Mobox",
+        "TWRP", "OrangeFox", "SwiftBackup", "NeoBackup", "TitaniumBackup", "Migrate",
+        "Termux", "node_modules", NULL
+    };
+    for (int i = 0; skip_dirs[i]; i++) {
+        if (strcasecmp(name, skip_dirs[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static void walk_clean_tree(const char *dir, const char *vroot, int depth, int in_dl, int skip_dup,
                             int *walk_budget, CleanWalkState *st_out) {
     if (depth > 6 || !walk_budget || *walk_budget <= 0) return;
     DIR *d = opendir(dir);
@@ -9005,7 +9032,8 @@ static void walk_clean_tree(const char *dir, const char *vroot, int depth, int i
             }
             if (de->d_name[0] == '.') continue;
             int child_dl = in_dl || (depth == 0 && strcasecmp(de->d_name, "Download") == 0);
-            walk_clean_tree(full, vroot, depth + 1, child_dl, walk_budget, st_out);
+            int child_skip_dup = skip_dup || is_dup_skip_dir(de->d_name);
+            walk_clean_tree(full, vroot, depth + 1, child_dl, child_skip_dup, walk_budget, st_out);
         } else if (S_ISREG(st.st_mode)) {
             if (de->d_name[0] == '.') continue;
             unsigned long long fsz = (unsigned long long)st.st_size;
@@ -9027,7 +9055,8 @@ static void walk_clean_tree(const char *dir, const char *vroot, int depth, int i
                     }
                 }
             }
-            if (fsz >= 65536ULL && st_out->dups && st_out->dup_cnt < MAX_DUP_CANDS) {
+            if (!skip_dup && is_dup_allowed_ext(de->d_name) &&
+                fsz >= 65536ULL && st_out->dups && st_out->dup_cnt < MAX_DUP_CANDS) {
                 char *pd = strdup(full);
                 if (pd) {
                     DupCand *dc = &st_out->dups[st_out->dup_cnt++];
@@ -9211,6 +9240,118 @@ static void emit_fileitem_array(DynBuf *resp, FileItem *items, int n, int includ
     db_append(resp, "]");
 }
 
+typedef struct {
+    char pkg[MAX_PKG_LEN];
+    unsigned long long cache_b;
+} RealCacheItem;
+
+static int cmp_realcache_desc(const void *a, const void *b) {
+    const RealCacheItem *ca = (const RealCacheItem *)a;
+    const RealCacheItem *cb = (const RealCacheItem *)b;
+    if (cb->cache_b > ca->cache_b) return 1;
+    if (cb->cache_b < ca->cache_b) return -1;
+    return strcmp(ca->pkg, cb->pkg);
+}
+
+static int is_cache_skip_pkg(const char *pkg);
+
+static int scan_real_app_caches_native(const StorageVol *vols, int nvols,
+                                       RealCacheItem **out_items, int *out_cnt,
+                                       unsigned long long *out_tot) {
+    *out_items = NULL;
+    *out_cnt = 0;
+    *out_tot = 0ULL;
+
+    const int cap = 1024;
+    RealCacheItem *arr = calloc((size_t)cap, sizeof(RealCacheItem));
+    if (!arr) return -1;
+    int cnt = 0;
+
+    char **run_pkgs = NULL;
+    int run_cnt = 0;
+    load_running_pkgs_proc(&run_pkgs, &run_cnt);
+
+    char scan_roots[MAX_STOR_VOLS + 2][PATH_MAX];
+    int check_code[MAX_STOR_VOLS + 2];
+    int nroots = 0;
+    snprintf(scan_roots[nroots], PATH_MAX, "/data/user/0");
+    check_code[nroots++] = 1;
+    snprintf(scan_roots[nroots], PATH_MAX, "/data/user_de/0");
+    check_code[nroots++] = 1;
+    for (int v = 0; v < nvols && nroots < MAX_STOR_VOLS + 2; v++) {
+        snprintf(scan_roots[nroots], PATH_MAX, "%s/Android/data", vols[v].path);
+        check_code[nroots++] = 0;
+    }
+
+    for (int r = 0; r < nroots; r++) {
+        DIR *rd = opendir(scan_roots[r]);
+        if (!rd) continue;
+        struct dirent *de;
+        while ((de = readdir(rd)) != NULL) {
+            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+            if (is_cache_skip_pkg(de->d_name) || !is_valid_pkg_name(de->d_name)) continue;
+            char appd[PATH_MAX];
+            if (strlen(scan_roots[r]) + 1 + strlen(de->d_name) >= sizeof(appd)) continue;
+            snprintf(appd, sizeof(appd), "%s/%s", scan_roots[r], de->d_name);
+            struct stat st;
+            if (lstat(appd, &st) != 0 || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) continue;
+
+            const char *kp = de->d_name;
+            int is_run = (run_cnt > 0 && run_pkgs &&
+                          bsearch(&kp, run_pkgs, (size_t)run_cnt, sizeof(char *), cmp_str_ptr) != NULL);
+
+            unsigned long long sz = 0ULL;
+            char cd[PATH_MAX];
+            if (snprintf(cd, sizeof(cd), "%s/cache", appd) < (int)sizeof(cd) &&
+                lstat(cd, &st) == 0 && S_ISDIR(st.st_mode)) {
+                int bgt = 4000;
+                sz += calc_dir_size_bounded(cd, appd, 0, &bgt, 1);
+            }
+            if (check_code[r] && !is_run &&
+                snprintf(cd, sizeof(cd), "%s/code_cache", appd) < (int)sizeof(cd) &&
+                lstat(cd, &st) == 0 && S_ISDIR(st.st_mode)) {
+                int bgt = 4000;
+                sz += calc_dir_size_bounded(cd, appd, 0, &bgt, 1);
+            }
+            if (sz == 0ULL) continue;
+
+            int found = -1;
+            for (int k = 0; k < cnt; k++) {
+                if (strcmp(arr[k].pkg, de->d_name) == 0) {
+                    found = k;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                arr[found].cache_b += sz;
+            } else if (cnt < cap) {
+                snprintf(arr[cnt].pkg, sizeof(arr[cnt].pkg), "%.127s", de->d_name);
+                arr[cnt].cache_b = sz;
+                cnt++;
+            }
+        }
+        closedir(rd);
+    }
+    free_pkg_list(run_pkgs, run_cnt);
+
+    int filtered = 0;
+    unsigned long long tot = 0ULL;
+    for (int i = 0; i < cnt; i++) {
+        if (arr[i].cache_b >= 102400ULL) {
+            if (filtered != i) arr[filtered] = arr[i];
+            tot += arr[filtered].cache_b;
+            filtered++;
+        }
+    }
+    if (filtered > 1) {
+        qsort(arr, (size_t)filtered, sizeof(RealCacheItem), cmp_realcache_desc);
+    }
+    *out_items = arr;
+    *out_cnt = filtered;
+    *out_tot = tot;
+    return 0;
+}
+
 static void handle_api_clean_scan(int force, DynBuf *resp) {
     time_t now = time(NULL);
     if (!force) {
@@ -9223,26 +9364,24 @@ static void handle_api_clean_scan(int force, DynBuf *resp) {
         }
     }
 
+    StorageVol vols[MAX_STOR_VOLS];
+    int nvols = discover_storage_volumes(vols);
+
+    /* Real on-disk AppCleaner caches (matching native_clear_app_cache 1:1) */
+    RealCacheItem *rc_items = NULL;
+    int rc_cnt = 0;
+    unsigned long long cache_tot = 0ULL;
+    scan_real_app_caches_native(vols, nvols, &rc_items, &rc_cnt, &cache_tot);
+
+    /* Keep diskstats only for Unused Apps (>= 30d) */
     DiskApp *apps = NULL;
     int app_cnt = parse_diskstats_apps(&apps);
-    unsigned long long cache_tot = 0ULL;
-    int cache_cnt = 0;
-    if (apps && app_cnt > 1) qsort(apps, (size_t)app_cnt, sizeof(DiskApp), cmp_diskapp_cache_desc);
-    for (int i = 0; i < app_cnt; i++) {
-        if (!apps[i].pkg[0]) continue;
-        if (apps[i].cache_b >= 102400ULL) {
-            cache_tot += apps[i].cache_b;
-            cache_cnt++;
-        }
-    }
 
     /* 1. CorpseFinder */
     char **inst_pkgs = NULL;
     int inst_n = 0;
     int inst_ok = (load_all_installed_pkgs(&inst_pkgs, &inst_n) == 0);
 
-    StorageVol vols[MAX_STOR_VOLS];
-    int nvols = discover_storage_volumes(vols);
     FileItem *corpses = calloc(128, sizeof(FileItem));
     int corpse_cnt = 0;
     unsigned long long corpse_tot = 0ULL;
@@ -9292,7 +9431,7 @@ static void handle_api_clean_scan(int force, DynBuf *resp) {
         ws->dups = calloc(MAX_DUP_CANDS, sizeof(DupCand));
         for (int v = 0; v < nvols; v++) {
             int wbudget = (v == 0) ? 5000 : 3500;
-            walk_clean_tree(vols[v].path, vols[v].path, 0, 0, &wbudget, ws);
+            walk_clean_tree(vols[v].path, vols[v].path, 0, 0, 0, &wbudget, ws);
         }
         collect_crash_dir("/data/anr", ws);
         collect_crash_dir("/data/tombstones", ws);
@@ -9382,24 +9521,23 @@ static void handle_api_clean_scan(int force, DynBuf *resp) {
         sscanf(lc_buf, "%lld|%lld", &last_clean_ts, &last_clean_kb);
     }
 
+    unsigned long long safe_reclaim = cache_tot + sys_tot;
     unsigned long long total_reclaim = cache_tot + corpse_tot + sys_tot + dup_tot;
     db_printf(resp,
-              "{\"ok\":true,\"ts\":%lld,\"total_reclaim_bytes\":%llu,"
+              "{\"ok\":true,\"ts\":%lld,\"safe_reclaim_bytes\":%llu,\"total_reclaim_bytes\":%llu,"
               "\"last_clean_ts\":%lld,\"last_clean_kb\":%lld,"
               "\"cache\":{\"bytes\":%llu,\"count\":%d,\"items\":[",
-              (long long)now, total_reclaim, last_clean_ts, last_clean_kb, cache_tot, cache_cnt);
-    if (apps) {
-        if (app_cnt > 1) qsort(apps, (size_t)app_cnt, sizeof(DiskApp), cmp_diskapp_cache_desc);
+              (long long)now, safe_reclaim, total_reclaim, last_clean_ts, last_clean_kb, cache_tot, rc_cnt);
+    if (rc_items) {
         int em = 0;
-        for (int i = 0; i < app_cnt && em < 80; i++) {
-            if (!apps[i].pkg[0]) continue;
-            if (apps[i].cache_b < 102400ULL) break;
+        for (int i = 0; i < rc_cnt && em < 80; i++) {
             if (em > 0) db_append_n(resp, ",", 1);
             db_append(resp, "{\"pkg\":");
-            db_append_json_str(resp, apps[i].pkg);
-            db_printf(resp, ",\"cache_bytes\":%llu,\"total_bytes\":%llu}", apps[i].cache_b, apps[i].total_b);
+            db_append_json_str(resp, rc_items[i].pkg);
+            db_printf(resp, ",\"cache_bytes\":%llu}", rc_items[i].cache_b);
             em++;
         }
+        free(rc_items);
     }
 
     db_printf(resp, "]},\"corpses\":{\"bytes\":%llu,\"count\":%d,\"items\":", corpse_tot, corpse_cnt);
@@ -9577,7 +9715,7 @@ static int is_cache_skip_pkg(const char *pkg) {
     return (!pkg || !pkg[0] || strcmp(pkg, "android") == 0 || strcmp(pkg, COMPANION_PKG) == 0);
 }
 
-static void clear_one_pkg_cache_dirs(const char *pkg, const char *sdcard,
+static void clear_one_pkg_cache_dirs(const char *pkg, const StorageVol *vols, int nvols,
                                      char *const *run_pkgs, int run_cnt,
                                      unsigned long long *freed_b, int *deleted, int *failed) {
     if (is_cache_skip_pkg(pkg) || !is_valid_pkg_name(pkg)) {
@@ -9587,17 +9725,19 @@ static void clear_one_pkg_cache_dirs(const char *pkg, const char *sdcard,
     const char *kp = pkg;
     int is_run = (run_cnt > 0 && run_pkgs &&
                   bsearch(&kp, run_pkgs, (size_t)run_cnt, sizeof(char *), cmp_str_ptr) != NULL);
-    const char *roots[3];
-    int clear_code[3];
-    char b0[PATH_MAX], b1[PATH_MAX], b2[PATH_MAX];
-    snprintf(b0, sizeof(b0), "/data/user/0/%s", pkg);
-    snprintf(b1, sizeof(b1), "/data/user_de/0/%s", pkg);
-    snprintf(b2, sizeof(b2), "%s/Android/data/%s", sdcard, pkg);
-    roots[0] = b0; clear_code[0] = !is_run;
-    roots[1] = b1; clear_code[1] = 0;
-    roots[2] = b2; clear_code[2] = 0;
+    char roots[MAX_STOR_VOLS + 2][PATH_MAX];
+    int clear_code[MAX_STOR_VOLS + 2];
+    int nroots = 0;
+    snprintf(roots[nroots], PATH_MAX, "/data/user/0/%s", pkg);
+    clear_code[nroots++] = !is_run;
+    snprintf(roots[nroots], PATH_MAX, "/data/user_de/0/%s", pkg);
+    clear_code[nroots++] = !is_run;
+    for (int v = 0; v < nvols && nroots < MAX_STOR_VOLS + 2; v++) {
+        snprintf(roots[nroots], PATH_MAX, "%s/Android/data/%s", vols[v].path, pkg);
+        clear_code[nroots++] = 0;
+    }
     int pkg_err = 0, pkg_hit = 0;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < nroots; i++) {
         char cd[PATH_MAX];
         struct stat st;
         if (snprintf(cd, sizeof(cd), "%s/cache", roots[i]) < (int)sizeof(cd) &&
@@ -9619,23 +9759,30 @@ static void native_clear_app_cache(char (*pkgs)[PATH_MAX], int pkcnt, int clear_
     char **run_pkgs = NULL;
     int run_cnt = 0;
     load_running_pkgs_proc(&run_pkgs, &run_cnt);
-    char sdcard[PATH_MAX];
-    get_sdcard_root(sdcard);
+    StorageVol vols[MAX_STOR_VOLS];
+    int nvols = discover_storage_volumes(vols);
 
     if (!clear_all && pkgs && pkcnt > 0) {
         for (int i = 0; i < pkcnt; i++) {
-            clear_one_pkg_cache_dirs(pkgs[i], sdcard, run_pkgs, run_cnt, freed_b, deleted, failed);
+            clear_one_pkg_cache_dirs(pkgs[i], vols, nvols, run_pkgs, run_cnt, freed_b, deleted, failed);
         }
         free_pkg_list(run_pkgs, run_cnt);
         return;
     }
 
-    char ext_root[PATH_MAX];
-    snprintf(ext_root, sizeof(ext_root), "%s/Android/data", sdcard);
-    const char *scan_roots[3] = {"/data/user/0", "/data/user_de/0", ext_root};
-    int allow_code[3] = {1, 1, 0};
+    char scan_roots[MAX_STOR_VOLS + 2][PATH_MAX];
+    int allow_code[MAX_STOR_VOLS + 2];
+    int nroots = 0;
+    snprintf(scan_roots[nroots], PATH_MAX, "/data/user/0");
+    allow_code[nroots++] = 1;
+    snprintf(scan_roots[nroots], PATH_MAX, "/data/user_de/0");
+    allow_code[nroots++] = 1;
+    for (int v = 0; v < nvols && nroots < MAX_STOR_VOLS + 2; v++) {
+        snprintf(scan_roots[nroots], PATH_MAX, "%s/Android/data", vols[v].path);
+        allow_code[nroots++] = 0;
+    }
 
-    for (int r = 0; r < 3; r++) {
+    for (int r = 0; r < nroots; r++) {
         DIR *rd = opendir(scan_roots[r]);
         if (!rd) continue;
         struct dirent *de;
@@ -9670,25 +9817,25 @@ static void native_clear_app_cache(char (*pkgs)[PATH_MAX], int pkcnt, int clear_
     free_pkg_list(run_pkgs, run_cnt);
 }
 
-static void clean_safe_tree_native(const char *dir, int depth, time_t now_ts,
+static void clean_safe_tree_native(const char *dir, int depth, int *budget, time_t now_ts,
                                    unsigned long long *freed_b, int *deleted, int *failed) {
-    if (depth > 5) return;
+    if (depth > 6 || !budget || *budget <= 0) return;
     DIR *d = opendir(dir);
     if (!d) return;
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
         if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-        if (depth == 0 && (strcmp(de->d_name, "Android") == 0 || strcmp(de->d_name, ".flow_trash") == 0)) {
-            continue;
-        }
+        if ((*budget)-- <= 0) break;
+        if (strcmp(de->d_name, ".flow_trash") == 0) continue;
+        if (depth == 0 && strcmp(de->d_name, "Android") == 0) continue;
+        if (de->d_name[0] == '.') continue;
         char full[PATH_MAX];
         if (strlen(dir) + 1 + strlen(de->d_name) >= sizeof(full)) continue;
         snprintf(full, sizeof(full), "%s/%s", dir, de->d_name);
         struct stat st;
         if (lstat(full, &st) != 0 || S_ISLNK(st.st_mode)) continue;
         if (S_ISDIR(st.st_mode)) {
-            if (strcmp(de->d_name, ".flow_trash") == 0) continue;
-            clean_safe_tree_native(full, depth + 1, now_ts, freed_b, deleted, failed);
+            clean_safe_tree_native(full, depth + 1, budget, now_ts, freed_b, deleted, failed);
             if (depth >= 1 && depth <= 3 && de->d_name[0] != '.' && is_dir_truly_empty(full)) {
                 if (rmdir(full) == 0 && deleted) (*deleted)++;
             }
@@ -9732,24 +9879,59 @@ static void native_clean_all_safe(unsigned long long *freed_b, int *deleted, int
 
     native_clear_app_cache(NULL, 0, 1, freed_b, deleted, failed);
 
-    char sdcard[PATH_MAX];
-    get_sdcard_root(sdcard);
-    char t0[PATH_MAX], t1[PATH_MAX], t2[PATH_MAX];
-    snprintf(t0, sizeof(t0), "%s/DCIM/.thumbnails", sdcard);
-    snprintf(t1, sizeof(t1), "%s/Pictures/.thumbnails", sdcard);
-    snprintf(t2, sizeof(t2), "%s/Movies/.thumbnails", sdcard);
-    const char *extra_dirs[5] = {"/data/anr", "/data/tombstones", t0, t1, t2};
-    for (int i = 0; i < 5; i++) {
+    const char *crash_dirs[2] = {"/data/anr", "/data/tombstones"};
+    for (int i = 0; i < 2; i++) {
         struct stat st;
-        if (lstat(extra_dirs[i], &st) == 0 && S_ISDIR(st.st_mode)) {
+        if (lstat(crash_dirs[i], &st) == 0 && S_ISDIR(st.st_mode)) {
             int perr = 0;
-            if (clear_dir_contents_native(extra_dirs[i], freed_b, &perr) && deleted) (*deleted)++;
+            if (clear_dir_contents_native(crash_dirs[i], freed_b, &perr) && deleted) (*deleted)++;
             if (perr > 0 && failed) (*failed)++;
         }
     }
 
     time_t now_ts = time(NULL);
-    clean_safe_tree_native(sdcard, 0, now_ts, freed_b, deleted, failed);
+    StorageVol vols[MAX_STOR_VOLS];
+    int nvols = discover_storage_volumes(vols);
+    for (int v = 0; v < nvols; v++) {
+        static const char *const th_subs[3] = {"DCIM/.thumbnails", "Pictures/.thumbnails", "Movies/.thumbnails"};
+        for (int s = 0; s < 3; s++) {
+            char thd[PATH_MAX];
+            snprintf(thd, sizeof(thd), "%s/%s", vols[v].path, th_subs[s]);
+            struct stat st;
+            if (lstat(thd, &st) == 0 && S_ISDIR(st.st_mode)) {
+                int perr = 0;
+                if (clear_dir_contents_native(thd, freed_b, &perr) && deleted) (*deleted)++;
+                if (perr > 0 && failed) (*failed)++;
+            }
+        }
+        int cbudget = (v == 0) ? 5000 : 3500;
+        clean_safe_tree_native(vols[v].path, 0, &cbudget, now_ts, freed_b, deleted, failed);
+    }
+
+    char open_dir[PATH_MAX];
+    snprintf(open_dir, sizeof(open_dir), "%s/cache/open", COMPANION_DATA_DIR);
+    DIR *od = opendir(open_dir);
+    if (od) {
+        struct dirent *de;
+        while ((de = readdir(od)) != NULL) {
+            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+            char cp[PATH_MAX];
+            if (strlen(open_dir) + 1 + strlen(de->d_name) >= sizeof(cp)) continue;
+            snprintf(cp, sizeof(cp), "%s/%s", open_dir, de->d_name);
+            struct stat st;
+            if (lstat(cp, &st) != 0 || S_ISLNK(st.st_mode)) continue;
+            if (now_ts > (time_t)st.st_mtime && (long long)(now_ts - (time_t)st.st_mtime) >= 600LL) {
+                unsigned long long csz = measure_path_bytes_fast(cp);
+                if (remove_recursive(cp, 0) == 0) {
+                    *freed_b += csz;
+                    if (deleted) (*deleted)++;
+                } else if (failed) {
+                    (*failed)++;
+                }
+            }
+        }
+        closedir(od);
+    }
     record_clean_last(*freed_b);
 }
 

@@ -88,7 +88,8 @@
   let refreshCxInFlight = false;
   let lastVisStateRefreshTs = 0;
   const clnOpen = { cache: true, corpses: false, system: false, dup: false, unused: false };
-  const clnDeselected = { cache: new Set(), corpses: new Set(), system: new Set(), dup: new Set() };
+  const clnDeselected = { cache: new Set(), corpses: new Set(), system: new Set() };
+  const clnDupSelected = new Set();
   let guardFwCache = null;
   let guardAdbCache = null;
   let guardAcCache = null;
@@ -1238,14 +1239,14 @@
       }
     }
 
-    setText("hero-ver-badge", d.version || "v2.5.1");
+    setText("hero-ver-badge", d.version || "v2.5.2");
     setText("hero-kver", d.kernel_version || "--");
 
     // About & Settings Sheet info
     setText("ab-device", d.device || "--");
     setText("ab-android", `SDK ${d.sdk_int || "--"}`);
     setText("ab-kernel", d.kernel_version || "--");
-    setText("ab-ver", d.version || "v2.5.1");
+    setText("ab-ver", d.version || "v2.5.2");
 
     // Capabilities UI visibility
     const bypassOk = caps.bypass_supported !== false;
@@ -3224,26 +3225,33 @@
     const d = cleanScanCache;
     if (!d || !d.ok) {
       setText("cln-tot-val", "--");
+      if ($("cln-tot-val")) $("cln-tot-val").className = "pill ok tnum";
       setText("cln-last-sub", t("cln.never"));
       box.innerHTML = `<div class="empty-note">${escHtml(t(clnScanErr ? "cln.err_scan" : "cln.scanning"))}</div>`;
+      syncCleanUiLock();
       return;
     }
-    setText("cln-tot-val", fmtBytes(d.total_reclaim_bytes || 0));
+    const safeBytes = Number(d.safe_reclaim_bytes ?? ((d.cache?.bytes || 0) + (d.system?.bytes || 0)));
+    setText("cln-tot-val", fmtBytes(safeBytes));
+    if ($("cln-tot-val")) $("cln-tot-val").className = "pill tnum " + (safeBytes > 0 ? "warn" : "ok");
     setText("cln-last-sub", d.last_clean_ts > 0
       ? t("cln.last_run", { when: fmtDateShort(d.last_clean_ts), sz: fmtBytes((d.last_clean_kb || 0) * 1024) })
       : t("cln.never"));
 
     box.innerHTML = "";
-    const addEngineCard = (id, title, hint, bytes, itemsHtml, selectedCount, onClean) => {
+    const addEngineCard = (id, title, hint, bytes, itemsHtml, selectedCount, onClean, customBtnText, emptyFooterHtml) => {
       const card = document.createElement("div");
       card.className = "cln-card";
       const open = !!clnOpen[id];
+      const actHtml = selectedCount > 0
+        ? `<button type="button" class="primary-btn cln-run-one" style="margin-top:10px">${escHtml(customBtnText || t("cln.clean_cat", { n: selectedCount }))}</button>`
+        : (emptyFooterHtml || "");
       card.innerHTML = `<div class="cln-card-head">
           <div class="row-txt"><div class="row-title"><span class="row-title-txt">${escHtml(title)}</span></div>
           <div class="card-sub">${escHtml(hint)}</div></div>
           <span class="pill ${bytes > 0 ? "warn" : "ok"} tnum">${fmtBytes(bytes)}</span>
         </div>
-        <div class="cln-card-body${open ? "" : " hidden"}">${itemsHtml}${selectedCount > 0 ? `<button type="button" class="primary-btn cln-run-one" style="margin-top:10px">${escHtml(t("cln.clean_cat", { n: selectedCount }))}</button>` : ""}</div>`;
+        <div class="cln-card-body${open ? "" : " hidden"}">${itemsHtml}${actHtml}</div>`;
       card.querySelector(".cln-card-head")?.addEventListener("click", () => {
         clnOpen[id] = !clnOpen[id];
         card.querySelector(".cln-card-body")?.classList.toggle("hidden", !clnOpen[id]);
@@ -3302,6 +3310,7 @@
     const dupDl = d.dup_downloads?.items || [];
     const seenDupPaths = new Set();
     const dupPaths = [];
+    const dupSizeMap = new Map();
     let dupTotalBytes = 0;
     let dupBody = "";
     dupGroups.forEach((g) => {
@@ -3311,12 +3320,24 @@
         return true;
       });
       if (!grpCopies.length) return;
-      dupBody += `<div class="cln-dup-grp"><div class="cln-dup-keep">${escHtml(t("cln.keep_lbl", { name: g.keep?.name || "--" }))} • ${fmtBytes(g.size || 0)}</div>`;
+      const keepM = g.keep?.mtime ? ` • ${fmtDateShort(g.keep.mtime)}` : "";
+      dupBody += `<div class="cln-dup-grp"><div class="cln-dup-keep-box">
+        <div class="row-title"><span class="cln-dup-tag keep">${escHtml(t("cln.dup_keep_badge"))}</span><span class="row-title-txt">${escHtml(g.keep?.name || "--")}</span></div>
+        <div class="cln-dup-meta tnum">${escHtml(fmtBytes(g.size || 0) + keepM)}</div>
+        <div class="cln-dup-path">${escHtml(g.keep?.path || "")}</div>
+      </div>`;
       grpCopies.forEach((cp) => {
+        const cSz = Number(cp.size || g.size || 0);
+        const cM = cp.mtime ? ` • ${fmtDateShort(cp.mtime)}` : "";
         dupPaths.push(cp.path);
-        dupTotalBytes += Number(cp.size || g.size || 0);
-        dupBody += `<div class="detail-row" style="margin-top:4px"><div class="row-txt" style="flex:1;min-width:0"><div class="row-title"><span class="row-title-txt">${escHtml(cp.name)}</span></div><div class="row-sub">${escHtml(cp.path)}</div></div>
-          <input type="checkbox" class="cln-chk" data-ceng="dup" data-ckey="${escHtml(cp.path)}"${!clnDeselected.dup.has(cp.path) ? " checked" : ""}></div>`;
+        dupSizeMap.set(cp.path, cSz);
+        dupTotalBytes += cSz;
+        dupBody += `<div class="detail-row" style="margin-top:6px"><div class="row-txt" style="flex:1;min-width:0">
+          <div class="row-title"><span class="cln-dup-tag copy">${escHtml(t("cln.dup_copy_badge"))}</span><span class="row-title-txt">${escHtml(cp.name)}</span></div>
+          <div class="cln-dup-meta tnum">${escHtml(fmtBytes(cSz) + cM)}</div>
+          <div class="cln-dup-path">${escHtml(cp.path)}</div>
+        </div>
+        <input type="checkbox" class="cln-chk" data-ceng="dup" data-ckey="${escHtml(cp.path)}"${clnDupSelected.has(cp.path) ? " checked" : ""}></div>`;
       });
       dupBody += `</div>`;
     });
@@ -3327,16 +3348,26 @@
     });
     if (dupDlFiltered.length) {
       dupBody += `<div class="wl-group-lbl">${escHtml(t("cln.dup_dl_lbl"))}</div>` + dupDlFiltered.map((x) => {
+        const xSz = Number(x.size || 0);
+        const xM = x.mtime ? ` • ${fmtDateShort(x.mtime)}` : "";
         dupPaths.push(x.path);
-        dupTotalBytes += Number(x.size || 0);
-        return `<div class="detail-row"><div class="row-txt" style="flex:1;min-width:0"><div class="row-title"><span class="row-title-txt">${escHtml(x.name)}</span></div><div class="row-sub">${escHtml(x.path)} • ${fmtBytes(x.size || 0)}</div></div>
-          <input type="checkbox" class="cln-chk" data-ceng="dup" data-ckey="${escHtml(x.path)}"${!clnDeselected.dup.has(x.path) ? " checked" : ""}></div>`;
+        dupSizeMap.set(x.path, xSz);
+        dupTotalBytes += xSz;
+        return `<div class="detail-row"><div class="row-txt" style="flex:1;min-width:0">
+          <div class="row-title"><span class="cln-dup-tag copy">${escHtml(t("cln.dup_copy_badge"))}</span><span class="row-title-txt">${escHtml(x.name)}</span></div>
+          <div class="cln-dup-meta tnum">${escHtml(fmtBytes(xSz) + xM)}</div>
+          <div class="cln-dup-path">${escHtml(x.path)}</div>
+        </div>
+        <input type="checkbox" class="cln-chk" data-ceng="dup" data-ckey="${escHtml(x.path)}"${clnDupSelected.has(x.path) ? " checked" : ""}></div>`;
       }).join("");
     }
     if (!dupBody) dupBody = `<div class="empty-note">${escHtml(t("cln.nothing"))}</div>`;
-    const dupSel = dupPaths.filter((p) => !clnDeselected.dup.has(p));
+    const dupSel = dupPaths.filter((p) => clnDupSelected.has(p));
+    const dupSelBytes = dupSel.reduce((s, p) => s + Number(dupSizeMap.get(p) || 0), 0);
     const dupDisplayBytes = dupTotalBytes > 0 ? dupTotalBytes : Number(d.duplicates?.bytes || 0);
-    box.appendChild(addEngineCard("dup", t("cln.eng_dup"), t("cln.eng_dup_h"), dupDisplayBytes, dupBody, dupSel.length, () => runCleanAction("duplicates", { paths: dupSel })));
+    const dupBtnLbl = dupSel.length > 0 ? t("cln.clean_cat_sz", { n: dupSel.length, sz: fmtBytes(dupSelBytes) }) : "";
+    const dupHintHtml = (dupPaths.length > 0 && dupSel.length === 0) ? `<div class="cln-dup-hint">${escHtml(t("cln.dup_pick_hint"))}</div>` : "";
+    box.appendChild(addEngineCard("dup", t("cln.eng_dup"), t("cln.eng_dup_h"), dupDisplayBytes, dupBody, dupSel.length, () => runCleanAction("duplicates", { paths: dupSel }), dupBtnLbl, dupHintHtml));
 
     // 5. Unused Apps (>= 30d)
     const unusedItems = d.unused?.items || [];
@@ -3358,9 +3389,16 @@
       ch.addEventListener("change", () => {
         const eng = ch.getAttribute("data-ceng");
         const key = ch.getAttribute("data-ckey");
-        if (!clnDeselected[eng] || !key) return;
-        if (ch.checked) clnDeselected[eng].delete(key);
-        else clnDeselected[eng].add(key);
+        if (!key) return;
+        if (eng === "dup") {
+          if (ch.checked) clnDupSelected.add(key);
+          else clnDupSelected.delete(key);
+        } else if (clnDeselected[eng]) {
+          if (ch.checked) clnDeselected[eng].delete(key);
+          else clnDeselected[eng].add(key);
+        } else {
+          return;
+        }
         renderCleanTab();
       });
     });
@@ -3378,9 +3416,13 @@
   function syncCleanUiLock() {
     const safeBtn = $("btn-cln-safe");
     const scanBtn = $("btn-cln-scan");
+    const d = cleanScanCache;
+    const safeBytes = (d && d.ok) ? Number(d.safe_reclaim_bytes ?? ((d.cache?.bytes || 0) + (d.system?.bytes || 0))) : 0;
     if (safeBtn) {
       safeBtn.disabled = !!cleanInFlight;
-      safeBtn.textContent = t(cleanInFlight ? "cln.cleaning_btn" : "cln.clean_safe");
+      if (cleanInFlight) safeBtn.textContent = t("cln.cleaning_btn");
+      else if (safeBytes > 0) safeBtn.textContent = t("cln.safe_btn_sz", { sz: fmtBytes(safeBytes) });
+      else safeBtn.textContent = t("cln.clean_safe");
     }
     if (scanBtn) scanBtn.disabled = !!cleanInFlight;
     $("cln-engines-list")?.querySelectorAll(".cln-run-one").forEach((b) => {
@@ -3400,6 +3442,7 @@
     if (r && r.ok) {
       cleanScanCache = r;
       Object.values(clnDeselected).forEach((s) => s.clear());
+      clnDupSelected.clear();
     } else {
       clnScanErr = true;
     }
@@ -3417,7 +3460,7 @@
     showToast(t("cln.cleaning"));
     try {
       const r = await apiPost("/api/clean/run", Object.assign({ action }, payload || {}));
-      if (r && r.ok) {
+      if (r && (r.ok || r.partial || (r.freed_bytes || 0) > 0 || (r.deleted || 0) > 0)) {
         if (Number(r.failed || 0) > 0) {
           showToast(t("cln.partial_done", { sz: fmtBytes(r.freed_bytes || 0), f: r.failed }));
         } else {
@@ -4813,7 +4856,7 @@
     });
     $("btn-copy-diag")?.addEventListener("click", async () => {
       const payload = JSON.stringify({
-        version: lastStateData?.version || "v2.5.1",
+        version: lastStateData?.version || "v2.5.2",
         device: lastStateData?.device,
         sdk: lastStateData?.sdk_int,
         kernel: lastStateData?.kernel_version,

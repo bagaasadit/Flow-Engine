@@ -62,6 +62,12 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         FlowAlertReceiver.ensureAllChannels(this);
+        API_POOL.execute(new Runnable() {
+            @Override
+            public void run() {
+                pruneOpenCacheDir(new File(getCacheDir(), "open"));
+            }
+        });
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         applyBarTheme(false);
 
@@ -395,6 +401,27 @@ public class MainActivity extends Activity {
         f.delete();
     }
 
+    private static void pruneOpenCacheDir(File openDir) {
+        if (openDir == null || !openDir.isDirectory()) return;
+        File[] old = openDir.listFiles();
+        if (old == null || old.length == 0) return;
+        Arrays.sort(old, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                return Long.compare(a.lastModified(), b.lastModified());
+            }
+        });
+        long cutoff = System.currentTimeMillis() - 900000L;
+        int keepTail = Math.max(0, old.length - 2);
+        for (int i = 0; i < old.length; i++) {
+            String name = old[i].getName();
+            if (sActiveOpenDirs.contains(name)) continue;
+            if (i < keepTail || old[i].lastModified() < cutoff) {
+                deleteRecursiveCompat(old[i]);
+            }
+        }
+    }
+
     private WebResourceResponse buildMediaResponse(String apiPath, String mimeType) {
         Map<String, String> hdrs = new HashMap<String, String>();
         hdrs.put("Access-Control-Allow-Origin", "*");
@@ -546,23 +573,7 @@ public class MainActivity extends Activity {
                     sActiveOpenDirs.add(dirName);
                     File subDir = new File(openDir, dirName);
                     try {
-                        File[] old = openDir.listFiles();
-                        if (old != null && old.length > 8) {
-                            Arrays.sort(old, new Comparator<File>() {
-                                @Override
-                                public int compare(File a, File b) {
-                                    return Long.compare(a.lastModified(), b.lastModified());
-                                }
-                            });
-                            long cutoff = System.currentTimeMillis() - 1800000L;
-                            for (int i = 0; i < old.length; i++) {
-                                String oldName = old[i].getName();
-                                if (sActiveOpenDirs.contains(oldName)) continue;
-                                if (i < old.length - 8 || old[i].lastModified() < cutoff) {
-                                    deleteRecursiveCompat(old[i]);
-                                }
-                            }
-                        }
+                        pruneOpenCacheDir(openDir);
 
                         if (!subDir.exists()) subDir.mkdirs();
                         int slash = filePath.lastIndexOf('/');

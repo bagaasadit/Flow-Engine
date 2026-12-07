@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.5.2
+- **Smart Cleaner Real On-Disk Accuracy (`flow_engined.c`, `app.js`):** Replaced stale Android `diskstats` estimates in AppCleaner with live recursive disk scanning (`scan_real_app_caches_native`) synchronized 1:1 with `native_clear_app_cache()` (including `!is_run` `code_cache` and multi-volume `Android/data` scanning/cleaning), ensuring header pill & button (`safe_reclaim_bytes` = `cache + system`) match **`Clean Safe Junk`** byte-for-byte and drop cleanly to `0 B` after cleaning.
+- **Deduplicator Whitelist & Clarity:** Restricted Deduplicator candidates to safe user media/document/archive/APK extensions while skipping game/emulator/backup directories (`Joiplay`, `renpy`, `PPSSPP`, `RetroArch`, backups, etc.), switched duplicate copy checkboxes to opt-in (unchecked by default), and redesigned groups with distinct **`KEEP`** / **`DUPLICATE`** badges and full wrapped file paths so originals vs copies are unmistakable.
+- **Companion Temp Cache Cleanup (`MainActivity.java`, `flow_engined.c`):** Added automatic pruning of `cache/open` temporary opens in `MainActivity.onCreate()` / `openFile()` (retaining at most 2 recent / <15m copies) and in `native_clean_all_safe()` (>10m entries), eliminating multi-hundred-MB buildup from external file opens.
+
 ## v2.5.1
 - **Smart Cleaner Lock & Native Execution:** Replaced subshell clean pipelines with bounded native C operations inside `flow_engined` (`<2s` completion) with mutex + HTTP `409 clean_in_progress` gating, empty `"pkgs": []` safe guard, WebUI button locking (`Cleaning...` progress + partial-completion reporting), and orphan-safe execution.
 - **Practical Storage & APK UX (`#fx-modal` Action Sheet):** Tapping `.apk` anywhere, any file in **Analyze > Main Storage / Large Files**, or `⋯` / long-press on Browse rows now opens a full Action Sheet (`Install APK`, `Open` / `Open with App`, `Open Folder`, `Rename`, `Delete`) supporting both `Browse` and `Analyze` refreshes; split bundles (`.xapk`/`.apks`/`.apkm`) open via `Open with App` and root APK installs stream reliably across `/data/local/tmp` fallback.
