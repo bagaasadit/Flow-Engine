@@ -21,11 +21,18 @@ import android.os.Build;
 public class FlowAlertReceiver extends BroadcastReceiver {
     private static final String CH_CHARGE = "flow_charge_alert_v2";
     private static final String CH_TEMP = "flow_temp_alert_v2";
+    private static final String CH_STATUS = "flow_status_ongoing_v1";
 
+    private static final String TAG_BYPASS = "flow_bypass";
+    private static final int ID_BYPASS = 2020;
+    private static final String TAG_SAVER = "flow_saver";
+    private static final int ID_SAVER = 2022;
     private static final String TAG_FULL = "flow_charge_full";
     private static final int ID_FULL = 2023;
     private static final String TAG_LIMIT = "flow_charge_limit";
     private static final int ID_LIMIT = 2024;
+    private static final String TAG_THERM_GUARD = "flow_thermal_guard";
+    private static final int ID_THERM_GUARD = 2025;
     private static final String TAG_WARN = "flow_temp_warn";
     private static final int ID_WARN = 2021;
 
@@ -49,12 +56,26 @@ public class FlowAlertReceiver extends BroadcastReceiver {
         nm.createNotificationChannel(ch);
     }
 
+    private static void ensureStatusChannel(NotificationManager nm) {
+        if (nm == null || Build.VERSION.SDK_INT < 26) return;
+        NotificationChannel existing = nm.getNotificationChannel(CH_STATUS);
+        if (existing != null) return;
+        NotificationChannel ch = new NotificationChannel(
+                CH_STATUS, "Ongoing Power Status", NotificationManager.IMPORTANCE_LOW);
+        ch.setSound(null, null);
+        ch.enableVibration(false);
+        ch.enableLights(false);
+        ch.setShowBadge(false);
+        nm.createNotificationChannel(ch);
+    }
+
     public static void ensureAllChannels(Context context) {
         if (context == null || Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
         ensureChannel(nm, CH_CHARGE, "Charging Alerts");
         ensureChannel(nm, CH_TEMP, "Thermal Alerts");
+        ensureStatusChannel(nm);
     }
 
     private static PendingIntent buildClickIntent(Context ctx, int reqCode, String tab) {
@@ -81,6 +102,16 @@ public class FlowAlertReceiver extends BroadcastReceiver {
         String kind = intent.getStringExtra("kind");
         if (kind == null) kind = "";
 
+        if ("clear_bypass".equals(kind)) {
+            nm.cancel(TAG_BYPASS, ID_BYPASS);
+            setResultCode(1);
+            return;
+        }
+        if ("clear_saver".equals(kind)) {
+            nm.cancel(TAG_SAVER, ID_SAVER);
+            setResultCode(1);
+            return;
+        }
         if ("clear_full".equals(kind)) {
             nm.cancel(TAG_FULL, ID_FULL);
             setResultCode(1);
@@ -91,9 +122,15 @@ public class FlowAlertReceiver extends BroadcastReceiver {
             setResultCode(1);
             return;
         }
+        if ("clear_thermal_guard".equals(kind)) {
+            nm.cancel(TAG_THERM_GUARD, ID_THERM_GUARD);
+            setResultCode(1);
+            return;
+        }
         if ("clear_all".equals(kind)) {
             nm.cancel(TAG_FULL, ID_FULL);
             nm.cancel(TAG_LIMIT, ID_LIMIT);
+            nm.cancel(TAG_THERM_GUARD, ID_THERM_GUARD);
             setResultCode(1);
             return;
         }
@@ -103,10 +140,13 @@ public class FlowAlertReceiver extends BroadcastReceiver {
             return;
         }
 
+        boolean isBypass = "bypass".equals(kind);
+        boolean isSaver = "saver".equals(kind);
+        boolean isThermGuard = "thermal_guard".equals(kind);
         boolean isFull = "charge_full".equals(kind);
         boolean isLimit = "charge_limit".equals(kind);
         boolean isWarn = "temp_warn".equals(kind);
-        if (!isFull && !isLimit && !isWarn) {
+        if (!isBypass && !isSaver && !isThermGuard && !isFull && !isLimit && !isWarn) {
             setResultCode(0);
             return;
         }
@@ -126,21 +166,81 @@ public class FlowAlertReceiver extends BroadcastReceiver {
         String body = intent.getStringExtra("body");
         String tab = intent.getStringExtra("tab");
         if (title == null || title.length() == 0) {
-            title = isWarn ? "Battery Overheat Alert" : (isFull ? "Battery Full" : "Charge Limit Reached");
+            if (isBypass) title = "Bypass Charging Active";
+            else if (isSaver) title = "Battery Saver Active";
+            else if (isThermGuard) title = "Thermal Charge Guard";
+            else if (isWarn) title = "Battery Temperature Warning";
+            else if (isFull) title = "Battery Full";
+            else title = "Charge Limit Reached";
         }
         if (body == null) body = "";
-        if (tab == null || tab.length() == 0) tab = "power:pwr-charge";
+        if (tab == null || tab.length() == 0) {
+            tab = isSaver ? "power:pwr-live" : "power:pwr-charge";
+        }
 
-        String chId = isWarn ? CH_TEMP : CH_CHARGE;
-        String chName = isWarn ? "Thermal Alerts" : "Charging Alerts";
-        ensureChannel(nm, chId, chName);
+        String chId;
+        if (isBypass || isSaver) {
+            chId = CH_STATUS;
+            ensureStatusChannel(nm);
+        } else if (isWarn) {
+            chId = CH_TEMP;
+            ensureChannel(nm, chId, "Thermal Alerts");
+        } else {
+            chId = CH_CHARGE;
+            ensureChannel(nm, chId, "Charging Alerts");
+        }
 
-        String tag = isWarn ? TAG_WARN : (isFull ? TAG_FULL : TAG_LIMIT);
-        int id = isWarn ? ID_WARN : (isFull ? ID_FULL : ID_LIMIT);
-        int iconRes = isWarn ? android.R.drawable.stat_sys_warning
-                : (isFull ? R.drawable.ic_notif_charge_full : R.drawable.ic_notif_charge_limit);
-        int color = isWarn ? 0xFFF85149 : (isFull ? 0xFF34D399 : 0xFF38BDF8);
-        String category = isWarn ? Notification.CATEGORY_ALARM : Notification.CATEGORY_REMINDER;
+        String tag;
+        int id;
+        int iconRes;
+        int color;
+        String category;
+        boolean ongoing = false;
+        boolean onlyAlertOnce = false;
+
+        if (isBypass) {
+            tag = TAG_BYPASS;
+            id = ID_BYPASS;
+            iconRes = R.drawable.ic_notif_bypass;
+            color = 0xFF38BDF8;
+            category = Notification.CATEGORY_SERVICE;
+            ongoing = true;
+            onlyAlertOnce = true;
+        } else if (isSaver) {
+            tag = TAG_SAVER;
+            id = ID_SAVER;
+            iconRes = R.drawable.ic_notif_saver;
+            color = 0xFF34D399;
+            category = Notification.CATEGORY_SERVICE;
+            ongoing = true;
+            onlyAlertOnce = true;
+        } else if (isThermGuard) {
+            tag = TAG_THERM_GUARD;
+            id = ID_THERM_GUARD;
+            iconRes = R.drawable.ic_notif_thermal_guard;
+            color = 0xFFF59E0B;
+            category = Notification.CATEGORY_STATUS;
+            onlyAlertOnce = true;
+        } else if (isWarn) {
+            tag = TAG_WARN;
+            id = ID_WARN;
+            iconRes = android.R.drawable.stat_sys_warning;
+            color = 0xFFF85149;
+            category = Notification.CATEGORY_ALARM;
+        } else if (isFull) {
+            tag = TAG_FULL;
+            id = ID_FULL;
+            iconRes = R.drawable.ic_notif_charge_full;
+            color = 0xFF34D399;
+            category = Notification.CATEGORY_REMINDER;
+        } else {
+            tag = TAG_LIMIT;
+            id = ID_LIMIT;
+            iconRes = R.drawable.ic_notif_charge_limit;
+            color = 0xFF38BDF8;
+            category = Notification.CATEGORY_REMINDER;
+            onlyAlertOnce = true;
+        }
 
         Notification.Builder b = new Notification.Builder(context, chId);
         b.setContentTitle(title)
@@ -150,10 +250,14 @@ public class FlowAlertReceiver extends BroadcastReceiver {
          .setColor(color)
          .setCategory(category)
          .setVisibility(Notification.VISIBILITY_PUBLIC)
-         .setAutoCancel(true)
-         .setShowWhen(true)
-         .setWhen(System.currentTimeMillis())
+         .setOngoing(ongoing)
+         .setAutoCancel(!ongoing)
+         .setOnlyAlertOnce(onlyAlertOnce)
+         .setShowWhen(!ongoing)
          .setContentIntent(buildClickIntent(context, id, tab));
+        if (!ongoing) {
+            b.setWhen(System.currentTimeMillis());
+        }
 
         nm.notify(tag, id, b.build());
         setResultCode(1);

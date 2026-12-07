@@ -15,7 +15,7 @@ public class GameBoosterTileService extends BaseFlowTileService {
         boolean active = s.optBoolean("game_active", false);
         String lvl = s.optString("game_mode_level", "balanced_plus");
         tile.setState(en ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
-        String lbl = "competitive".equals(lvl) ? "Competitive"
+        String lbl = "competitive".equals(lvl) ? "Pro"
                 : ("lite".equals(lvl) ? "Lite" : "Balanced+");
         if (active) {
             setTileSubtitleSafe(tile, "Boosting • " + lbl);

@@ -6,13 +6,13 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ## Download & OTA Support
 
-* **Latest Release (`v2.5.2`):** [`Flow-Engine-v2.5.2.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.2/Flow-Engine-v2.5.2.zip) (`497,554 bytes`)
-  * **SHA-256:** `49265bdefd4d29c73294f81839f527bd4f96bf410ce79bedeb9d0004e21dc64b`
+* **Latest Release (`v2.5.3`):** [`Flow-Engine-v2.5.3.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.3/Flow-Engine-v2.5.3.zip) (`509,170 bytes`)
+  * **SHA-256:** `4a56783fccb66f71e4c89ed511397b3cd1748fb4449c8b5715120d4773f88597`
 * **OTA Auto-Update:** Built into `module.prop` via `update.json` for direct updates inside Magisk / KernelSU / BakaSU / APatch.
 
 ---
 
-## Core Architecture & Features (`v2.5.2`)
+## Core Architecture & Features (`v2.5.3`)
 
 1. **Zero-Root Companion App & 5 Quick Settings Tiles**
    * Automatically installs `com.flow.monitor.ui` without touching `/system` partitions.
@@ -25,7 +25,7 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 3. **Storage & File Explorer (`Browse` / `Analyze` / `Clean`)**
    * Donut gauge summary with **Local** (Internal Storage, removable SD Card auto-detection, Downloads, Apps, Recycle Bin with inline ON/OFF toggle) and **Library** (Images, Audio, Videos, Documents, New Files, APKs, Archives) views.
    * Built-in real photo thumbnails and APK icon previews (`FlowAppMeta`), private `FlowFileProvider` native file opening, Action Sheet (`Install APK`, `Open` / `Open with App`, `Open Folder`, `Rename`, `Delete`) across Browse & Analyze, and root APK installer.
-   * **Analyze:** Proportional folder/file size bars with drill-down, **Apps** breakdown (`dumpsys diskstats` — Open Data Folder, Clear Cache, Freeze/Unfreeze, Force Stop, Export APK), and **Large Files (`>= 10 MB`)**.
+   * **Analyze:** Proportional folder/file size bars with drill-down, **Apps** breakdown (live native C on-disk scan via `/data/system/packages.list` & `pm list packages -f` — Open Data Folder, Clear Cache, Freeze/Unfreeze, Force Stop, Export APK), and **Large Files (`>= 10 MB`)**.
    * **Smart Cleaner (5 Engines + Optional Auto-Clean):** Native in-daemon execution with concurrency lock covering real on-disk AppCleaner caches (matching clean targets 1:1), CorpseFinder orphaned folders, multi-volume SystemCleaner junk (`.tmp`, `.temp`, thumbnails, crash dumps — preserving personal `.bak` backups), safe opt-in byte-exact Deduplicator (user media/docs/archives/APKs with explicit `KEEP` / `DUPLICATE` full paths, preserving originals & game/emulator assets), Unused Apps (`>= 30d`), and scheduled auto-clean while idle charging (default `OFF`).
 4. **System Guard (`System > Guard`, All Blockers Default `OFF`)**
    * **1-Tap System Adblock:** Bind-mounts filtered `/data/adb/flow_engine/adblock/hosts` onto `/system/etc/hosts` with built-in starter hosts, online StevenBlack hosts update, and custom domain whitelist.
@@ -39,7 +39,7 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ## Installation & Uninstallation
 
-1. Download [`Flow-Engine-v2.5.2.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.2/Flow-Engine-v2.5.2.zip).
+1. Download [`Flow-Engine-v2.5.3.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.3/Flow-Engine-v2.5.3.zip).
 2. Flash in **Magisk**, **KernelSU**, **BakaSU**, or **APatch** and **Reboot** once.
 3. Open the **Flow Engine** app from your launcher (or via your root manager WebUI).
 4. **Clean Uninstall:** Removing the module cleanly restores charging nodes, unmounts `/system/etc/hosts`, deletes `flow_fw` `iptables`/`ip6tables` chains, resets ROM settings/overlays, and removes the Companion App on reboot.

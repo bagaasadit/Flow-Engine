@@ -95,7 +95,7 @@ public abstract class BaseFlowTileService extends TileService {
                         Tile tile = getQsTile();
                         if (tile != null) {
                             tile.setState(Tile.STATE_INACTIVE);
-                            setTileSubtitleSafe(tile, "Waiting Daemon");
+                            setTileSubtitleSafe(tile, "Service Offline");
                             tile.updateTile();
                         }
                         return;
@@ -115,7 +115,7 @@ public abstract class BaseFlowTileService extends TileService {
                     Tile tile = getQsTile();
                     if (tile != null) {
                         tile.setState(Tile.STATE_INACTIVE);
-                        setTileSubtitleSafe(tile, "Waiting Daemon");
+                        setTileSubtitleSafe(tile, "Service Offline");
                         tile.updateTile();
                     }
                 }

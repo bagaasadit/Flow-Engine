@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.5.3
+- **Power, Charging & Notifications (`flow_engined.c`, `flow_ctl.sh`, `FlowAlertReceiver.java`):**
+  - Fixed Battery Health Tracker charge integration regression by updating `above_peak` current accumulation when capacity remains equal to peak at equal or higher `charge_counter`.
+  - Added `/sys/class/qcom-battery/restrict_chg` + `restrict_cur` (`qcom_restrict`) priority backend with strict `stat` write-permission checks so Charge Current Limit (`4.5A / 3.0A / 1.5A`) functions accurately when `constant_charge_current_max` is read-only.
+  - Added Thermal Charge Guard notification trigger/clear with 3°C hysteresis, eliminated double Limit Reached + Bypass notifications, routed `bypass`, `saver`, and `thermal_guard` alerts through `FlowAlertReceiver` with distinct vector icons (`ic_notif_bypass`, `ic_notif_saver`, `ic_notif_thermal_guard`), added full `ui_lang` localization (`EN`/`ID`), and removed `(0 mA)` and `"Safe to unplug"` / `"Aman dicabut"` copy.
+- **Storage, ROM Tweaks & System Integrity (`flow_engined.c`, `flow_ctl.sh`, `customize.sh`, `uninstall.sh`):**
+  - Replaced stale `dumpsys diskstats` in **Storage > Analyze > Apps** with a bounded native C `openat`/`fstatat` scan of live installed packages (`/data/system/packages.list` + `pm list packages -f`), eliminating phantom Play Store sizes and uninstalled entries.
+  - Synchronized `disable_blurs`, `anim_scale`, and `mobile_data_always_on` from live Android settings on install, boot, and WebUI foreground resume without overwriting user ROM preferences; ignored `FallbackHome` (`com.android.settings`) when shielding the real launcher (`memory.low`).
+  - Added `android:category="com.flow.engine.category.scroll"` to scroll RRO overlays (`build_rro.py`) and switched `apply_scroll_overlay` / `apply_touch_overlay` to synchronous atomic `enable-exclusive --category` activation without the 6s pending delay.
+- **Game Booster, QS Tiles & WebUI (`FlowAppMeta.java`, `index.html`, `style.css`, `app.js`, `i18n.js`):**
+  - Classified real Android games (`CATEGORY_GAME` / `FLAG_IS_GAME` -> `game_pkgs.txt`), hid render scaling dropdowns on non-game apps, added `not_a_game` error feedback plus Unity scaling restart caveat, and aligned QS tile labels (`BypassTileService`, `PhysicsTileService`, `GameBoosterTileService`, `BaseFlowTileService`).
+  - Added custom Material You range sliders, synced Charge Limit Stop/Resume horizontal tracks with `−`/`+` stepper buttons (`Stop >= 50%`, `Resume <= Stop - 2%`), `fe_last_route` preservation across RRO Activity recreation, About credits (`bagaasadit` + clickable GitHub profile & repository links), and a full EN/ID WebUI copy cleanup.
+
 ## v2.5.2
 - **Smart Cleaner Real On-Disk Accuracy (`flow_engined.c`, `app.js`):** Replaced stale Android `diskstats` estimates in AppCleaner with live recursive disk scanning (`scan_real_app_caches_native`) synchronized 1:1 with `native_clear_app_cache()` (including `!is_run` `code_cache` and multi-volume `Android/data` scanning/cleaning), ensuring header pill & button (`safe_reclaim_bytes` = `cache + system`) match **`Clean Safe Junk`** byte-for-byte and drop cleanly to `0 B` after cleaning.
 - **Deduplicator Whitelist & Clarity:** Restricted Deduplicator candidates to safe user media/document/archive/APK extensions while skipping game/emulator/backup directories (`Joiplay`, `renpy`, `PPSSPP`, `RetroArch`, backups, etc.), switched duplicate copy checkboxes to opt-in (unchecked by default), and redesigned groups with distinct **`KEEP`** / **`DUPLICATE`** badges and full wrapped file paths so originals vs copies are unmistakable.

@@ -24,6 +24,7 @@ public class FlowAppMeta {
     private static final int ICON_PX = 96;
     private static final int FLAG_SYSTEM = 1;
     private static final int FLAG_UPDATED_SYSTEM_APP = 1 << 7;
+    private static final int FLAG_IS_GAME = 1 << 25;
     private static final Pattern SAFE_PKG = Pattern.compile("^[A-Za-z0-9._]+$");
 
     private static Object sPm;
@@ -144,11 +145,15 @@ public class FlowAppMeta {
     }
 
     private static int getIntField(Object obj, String name) {
+        return getIntFieldOr(obj, name, 0);
+    }
+
+    private static int getIntFieldOr(Object obj, String name, int defVal) {
         try {
             Field f = obj.getClass().getField(name);
             return f.getInt(obj);
         } catch (Throwable e) {
-            return 0;
+            return defVal;
         }
     }
 
@@ -286,6 +291,7 @@ public class FlowAppMeta {
         if (iconsDir != null && !iconsDir.exists()) iconsDir.mkdirs();
 
         StringBuilder json = new StringBuilder(16384);
+        StringBuilder gamesBuf = new StringBuilder(1024);
         json.append('{');
         boolean first = true;
         int labelCnt = 0;
@@ -296,6 +302,12 @@ public class FlowAppMeta {
             String pkg = getStrField(ai, "packageName");
             if (!isValidPkg(pkg)) continue;
 
+            int flags = getIntField(ai, "flags");
+            int cat = getIntFieldOr(ai, "category", -1);
+            if (cat == 0 || (flags & FLAG_IS_GAME) != 0) {
+                gamesBuf.append(pkg).append('\n');
+            }
+
             String lbl = resolveLabel(ai, pkg);
             if (!lbl.isEmpty()) {
                 if (!first) json.append(',');
@@ -305,7 +317,6 @@ public class FlowAppMeta {
             }
 
             if (iconsDir != null) {
-                int flags = getIntField(ai, "flags");
                 boolean isUserOrUpdated = ((flags & FLAG_SYSTEM) == 0) || ((flags & FLAG_UPDATED_SYSTEM_APP) != 0);
                 if (isUserOrUpdated) {
                     File dst = new File(iconsDir, pkg + ".png");
@@ -322,7 +333,11 @@ public class FlowAppMeta {
         }
         json.append('}');
 
-        atomicWriteBytes(new File(labelsPath), json.toString().getBytes("UTF-8"));
+        File labelsFile = new File(labelsPath);
+        File parentDir = labelsFile.getParentFile();
+        File gamePkgsFile = (parentDir != null) ? new File(parentDir, "game_pkgs.txt") : new File("game_pkgs.txt");
+        atomicWriteBytes(labelsFile, json.toString().getBytes("UTF-8"));
+        atomicWriteBytes(gamePkgsFile, gamesBuf.toString().getBytes("UTF-8"));
         System.out.println("{\"ok\":true,\"labels\":" + labelCnt + ",\"icons_rendered\":" + iconDone + "}");
     }
 

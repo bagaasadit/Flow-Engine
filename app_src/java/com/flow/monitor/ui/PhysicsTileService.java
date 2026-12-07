@@ -20,13 +20,13 @@ public class PhysicsTileService extends BaseFlowTileService {
         boolean active = !"stock".equals(sm);
         tile.setState(active ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         if ("long_glide".equals(sm)) {
-            setTileSubtitleSafe(tile, "Long Glide");
+            setTileSubtitleSafe(tile, "Ultra");
         } else if ("smooth".equals(sm)) {
-            setTileSubtitleSafe(tile, "Smooth");
+            setTileSubtitleSafe(tile, "Fluid");
         } else if ("silky".equals(sm)) {
             setTileSubtitleSafe(tile, "Silky");
         } else if ("snappy".equals(sm)) {
-            setTileSubtitleSafe(tile, "Snappy");
+            setTileSubtitleSafe(tile, "Crisp");
         } else {
             setTileSubtitleSafe(tile, "Stock");
         }

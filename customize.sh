@@ -5,7 +5,7 @@ POSTFSDATA=true
 LATESTARTSERVICE=true
 
 ui_print "*****************************************"
-ui_print " Flow Engine v2.5.2 — Native & Universal "
+ui_print " Flow Engine v2.5.3 — Native & Universal "
 ui_print "*****************************************"
 
 # Architecture check (arm64-v8a / aarch64 binary)
@@ -54,16 +54,27 @@ mkdir -p "$DATA_ROOT/data" "$DATA_ROOT/run"
 
 if [ ! -f "$DATA_ROOT/config.conf" ]; then
     cp -f "$MODPATH/config/default.conf" "$DATA_ROOT/config.conf"
-    if [ "$_is_miatoll" = "0" ] && [ "$_is_flow" = "0" ]; then
-        # Preserve stock ROM UX/handover behavior by default on non-miatoll devices
-        sed -e 's/^mobile_data_always_on=.*/mobile_data_always_on=1/' \
-            -e 's/^disable_blurs=.*/disable_blurs=0/' \
-            -e 's/^app_freezer=.*/app_freezer=1/' \
-            "$DATA_ROOT/config.conf" > "$DATA_ROOT/config.conf.tmp" && mv -f "$DATA_ROOT/config.conf.tmp" "$DATA_ROOT/config.conf"
-        ui_print "- Created universal non-destructive config: $DATA_ROOT/config.conf"
-    else
-        ui_print "- Created Flow config: $DATA_ROOT/config.conf"
-    fi
+    # Mirror live Android ROM settings if available (fallback to neutral default.conf in recovery)
+    _live_blur="$(settings get global disable_window_blurs 2>/dev/null | tr -d '\r\n ')"
+    _live_anim="$(settings get global window_animation_scale 2>/dev/null | tr -d '\r\n ')"
+    _live_mdata="$(settings get global mobile_data_always_on 2>/dev/null | tr -d '\r\n ')"
+    case "$_live_blur" in
+        0|1)
+            sed "s/^disable_blurs=.*/disable_blurs=$_live_blur/" "$DATA_ROOT/config.conf" > "$DATA_ROOT/config.conf.tmp" && mv -f "$DATA_ROOT/config.conf.tmp" "$DATA_ROOT/config.conf"
+            ;;
+    esac
+    case "$_live_mdata" in
+        0|1)
+            sed "s/^mobile_data_always_on=.*/mobile_data_always_on=$_live_mdata/" "$DATA_ROOT/config.conf" > "$DATA_ROOT/config.conf.tmp" && mv -f "$DATA_ROOT/config.conf.tmp" "$DATA_ROOT/config.conf"
+            ;;
+    esac
+    case "$_live_anim" in
+        ''|null|*[!0-9.]*) ;;
+        *)
+            sed "s/^anim_scale=.*/anim_scale=$_live_anim/" "$DATA_ROOT/config.conf" > "$DATA_ROOT/config.conf.tmp" && mv -f "$DATA_ROOT/config.conf.tmp" "$DATA_ROOT/config.conf"
+            ;;
+    esac
+    ui_print "- Created config synchronized with device settings: $DATA_ROOT/config.conf"
 else
     ui_print "- Preserved existing config"
 fi

@@ -26,6 +26,10 @@ public class BypassTileService extends BaseFlowTileService {
             setTileSubtitleSafe(tile, "Armed");
         } else if ("bypass".equals(cs) && usb) {
             setTileSubtitleSafe(tile, "Game Auto");
+        } else if ("thermal_cooldown".equals(cs) && usb) {
+            setTileSubtitleSafe(tile, "Thermal Guard");
+        } else if ("limit_reached".equals(cs) && usb) {
+            setTileSubtitleSafe(tile, "Limit Reached");
         } else if (usb) {
             setTileSubtitleSafe(tile, "Charging");
         } else {

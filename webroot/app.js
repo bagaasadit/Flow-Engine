@@ -181,12 +181,24 @@
     return normStr === "0.0" ? t("sys.anim_off") : `${Number(normStr).toFixed(2)}x`;
   }
 
+  function updateRangeVisual(el) {
+    if (!el) return;
+    const min = Number(el.min || 0);
+    const max = Number(el.max || 100);
+    const val = Number(el.value || min);
+    const pct = (max > min) ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+    el.style.setProperty("--rng-pct", pct.toFixed(1) + "%");
+  }
+
   function syncAnimUi(rawVal) {
     const norm = normAnimScale(rawVal);
     const cent = Math.round(Number(norm) * 100);
     setActiveSeg("anim-seg", "data-an", norm);
     const rng = $("rng-anim");
-    if (rng) rng.value = String(cent);
+    if (rng) {
+      rng.value = String(cent);
+      updateRangeVisual(rng);
+    }
     setText("lbl-anim", fmtAnimLabel(norm));
   }
 
@@ -682,6 +694,16 @@
     }
   }
 
+  function saveLastRoute(tabId, subId) {
+    try {
+      sessionStorage.setItem("fe_last_route", JSON.stringify({
+        tab: tabId,
+        sub: subId || "",
+        ts: Date.now(),
+      }));
+    } catch (e) {}
+  }
+
   /* ---- Navigation & Android Back/Intent Hooks ---- */
   function navigateTo(tabId, subId, scrollElId) {
     // Close any modals/fullscreen views first
@@ -707,7 +729,9 @@
         sp.classList.toggle("active", sp.id === subId);
       });
     }
-    onTabOrSubActivated(tabId, subId || getActiveSubId(tabId));
+    const effSub = subId || getActiveSubId(tabId);
+    saveLastRoute(tabId, effSub);
+    onTabOrSubActivated(tabId, effSub);
     if (scrollElId && $(scrollElId)) {
       setTimeout(() => $(scrollElId)?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
     } else {
@@ -1239,14 +1263,14 @@
       }
     }
 
-    setText("hero-ver-badge", d.version || "v2.5.2");
+    setText("hero-ver-badge", d.version || "v2.5.3");
     setText("hero-kver", d.kernel_version || "--");
 
     // About & Settings Sheet info
     setText("ab-device", d.device || "--");
     setText("ab-android", `SDK ${d.sdk_int || "--"}`);
     setText("ab-kernel", d.kernel_version || "--");
-    setText("ab-ver", d.version || "v2.5.2");
+    setText("ab-ver", d.version || "v2.5.3");
 
     // Capabilities UI visibility
     const bypassOk = caps.bypass_supported !== false;
@@ -1342,7 +1366,11 @@
         ["rng-saver-pct", "lbl-saver-pct", cfg.battery_saver_auto_pct ?? 20, "%"],
       ];
       rngMap.forEach(([rid, lid, val, unit]) => {
-        if ($(rid)) $(rid).value = val;
+        const el = $(rid);
+        if (el) {
+          el.value = val;
+          updateRangeVisual(el);
+        }
         setText(lid, `${val}${unit}`);
       });
       if ($("inp-sleep-start") && cfg.auto_sleep_start) $("inp-sleep-start").value = cfg.auto_sleep_start;
@@ -1414,7 +1442,11 @@
         ["rng-kval", "lbl-kval", kcal.val ?? 255],
       ];
       kVals.forEach(([ri, li, val]) => {
-        if ($(ri)) $(ri).value = val;
+        const el = $(ri);
+        if (el) {
+          el.value = val;
+          updateRangeVisual(el);
+        }
         setText(li, val);
       });
     }
@@ -1746,6 +1778,15 @@
     if (!gameStateCache) gameStateCache = { games: [], profiles: {}, downscale: {} };
     const gs = gameStateCache;
     const gameSet = new Set(Array.isArray(gs.games) ? gs.games : []);
+    const isGameSet = new Set(Array.isArray(gs.game_pkgs) ? gs.game_pkgs : []);
+    const dsSupported = (gs.downscale_supported !== false) && (lastStateData?.capabilities?.game_downscale_supported !== false);
+    const appMetaInfo = new Map();
+    allAppsList.forEach((a) => {
+      if (a && a.pkg) {
+        appMetaInfo.set(a.pkg, a);
+        if (a.is_game) isGameSet.add(a.pkg);
+      }
+    });
     if (!gs.profiles || typeof gs.profiles !== "object") gs.profiles = {};
     if (!gs.downscale || typeof gs.downscale !== "object") gs.downscale = {};
     const profiles = gs.profiles;
@@ -1756,13 +1797,22 @@
     allAppsList.forEach((a) => { if (a.pkg) pkgs.add(a.pkg); });
     gameSet.forEach((p) => pkgs.add(p));
 
-    const items = Array.from(pkgs).map((pkg) => ({
-      pkg,
-      label: nicePkgLabel(pkg),
-      inGame: gameSet.has(pkg),
-      prof: profiles[pkg] || "default",
-      scale: downscales[pkg] || "1.0",
-    })).filter((x) => {
+    const items = Array.from(pkgs).map((pkg) => {
+      const am = appMetaInfo.get(pkg);
+      const isGame = isGameSet.has(pkg);
+      const downscaleOk = am && typeof am.downscale_ok === "boolean"
+        ? am.downscale_ok
+        : (dsSupported && isGame);
+      return {
+        pkg,
+        label: nicePkgLabel(pkg),
+        inGame: gameSet.has(pkg),
+        isGame,
+        downscaleOk,
+        prof: profiles[pkg] || "default",
+        scale: downscales[pkg] || "1.0",
+      };
+    }).filter((x) => {
       if (gbFilter === "boosted" && !x.inGame) return false;
       return !q || x.label.toLowerCase().includes(q) || x.pkg.toLowerCase().includes(q);
     });
@@ -1798,7 +1848,7 @@
               <option value="balanced_plus"${g.prof === "balanced_plus" ? " selected" : ""}>${escHtml(t("gb.prof_bal"))}</option>
               <option value="competitive"${g.prof === "competitive" ? " selected" : ""}>${escHtml(t("gb.prof_pro"))}</option>
             </select>
-            ${lastStateData?.capabilities?.game_downscale_supported !== false ? `<select class="mini-select gb-s-sel" aria-label="Scale">
+            ${g.downscaleOk ? `<select class="mini-select gb-s-sel" aria-label="Scale">
               ${["1.0", "0.9", "0.85", "0.8", "0.75", "0.7", "0.65"].map((s) => `<option value="${s}"${g.scale === s ? " selected" : ""}>${s}x</option>`).join("")}
             </select>` : ""}` : ""}
           <button type="button" class="chip-btn ${g.inGame ? "on-ok" : ""}">${escHtml(t(g.inGame ? "gb.btn_boosted" : "gb.btn_add"))}</button>
@@ -1855,7 +1905,7 @@
             showToast(t("toast.gb_scale", { app: g.label, scale: nv }));
           } else {
             sSel.value = g.scale;
-            showToast(t("toast.save_failed"));
+            showToast(t(r?.err === "not_a_game" ? "gb.err_not_game" : "toast.save_failed"));
           }
         });
       }
@@ -3470,7 +3520,7 @@
         const sb = await apiGet("/api/storage/breakdown?force=1");
         if (sb && sb.ok) renderStorageBreakdown(sb);
       } else {
-        showToast(r?.err === "clean_in_progress" ? t("cln.cleaning_btn") : (r?.err || "Clean failed"));
+        showToast(r?.err === "clean_in_progress" ? t("cln.cleaning_btn") : (r?.err || t("err.clean_failed")));
       }
     } finally {
       cleanInFlight = false;
@@ -3561,7 +3611,7 @@
               if (iface === "wifi") a.wifi_blocked = curBlk;
               else a.cell_blocked = curBlk;
               btn.classList.toggle("blk", curBlk);
-              showToast(r?.err || "Firewall error");
+              showToast(r?.err || t("err.fw_error"));
             } else {
               loadFirewallState(true);
             }
@@ -3799,7 +3849,10 @@
           const page = bar.closest(".tab-page");
           bar.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
           page?.querySelectorAll(".sub-page").forEach((sp) => sp.classList.toggle("active", sp.id === subId));
-          if (page) onTabOrSubActivated(page.id, subId);
+          if (page) {
+            saveLastRoute(page.id, subId);
+            onTabOrSubActivated(page.id, subId);
+          }
         });
       });
     });
@@ -4145,10 +4198,10 @@
           await refreshCxCurrent();
         } else if (r && (r.restored || 0) > 0) {
           cxSelected.clear();
-          showToast(`${r.err || "Restore failed"} (${r.restored}/${paths.length})`);
+          showToast(`${r.err || t("err.restore_failed")} (${r.restored}/${paths.length})`);
           await refreshCxCurrent();
         } else {
-          showToast(r?.err || "Restore failed");
+          showToast(r?.err || t("err.restore_failed"));
         }
       } finally {
         this.disabled = false;
@@ -4242,7 +4295,7 @@
           }
           loadAnalyzeApps(true);
         } else {
-          showToast(r?.err || "Action failed");
+          showToast(r?.err || t("err.action_failed"));
         }
       } finally {
         if (currentSaApp && currentSaApp.pkg === target.pkg) {
@@ -4258,7 +4311,7 @@
       this.disabled = true;
       try {
         const r = await apiPost("/api/memory/action", { action: "force_stop", pkg: target.pkg });
-        showToast(r && r.ok ? t("mem_v.stopped", { app: nicePkgLabel(target.pkg) }) : (r?.err || "Stop failed"));
+        showToast(r && r.ok ? t("mem_v.stopped", { app: nicePkgLabel(target.pkg) }) : (r?.err || t("err.stop_failed")));
       } finally {
         this.disabled = false;
       }
@@ -4269,7 +4322,7 @@
       this.disabled = true;
       try {
         const r = await ctl("export_apk", target.pkg);
-        showToast(r && r.ok ? t("sa.export_ok", { path: r.path || "Download/Flow-APKs" }) : (r?.err || "Export failed"));
+        showToast(r && r.ok ? t("sa.export_ok", { path: r.path || "Download/Flow-APKs" }) : (r?.err || t("err.export_failed")));
       } finally {
         this.disabled = false;
       }
@@ -4284,7 +4337,7 @@
         showToast(t("guard.adb_upd_ok", { n: Number(r.domains || 0).toLocaleString() }));
         await loadAdblockState(true);
       } else {
-        showToast(r?.err || "Update failed");
+        showToast(r?.err || t("err.update_failed"));
       }
     });
     $("btn-adb-wl-add")?.addEventListener("click", async function () {
@@ -4298,7 +4351,7 @@
         if (inp) inp.value = "";
         await loadAdblockState(true);
       } else {
-        showToast(r?.err || "Invalid domain");
+        showToast(r?.err || t("err.invalid_domain"));
       }
     });
     bindSeg("fw-filter-seg", "data-fwf", (v) => { guardFwFilter = v; renderFirewallList(); });
@@ -4321,7 +4374,7 @@
           loadAppCtrlState(true);
         } else {
           if (stillSame) this.checked = !checked;
-          showToast(r?.err || "Failed");
+          showToast(r?.err || t("err.failed"));
         }
       } finally {
         if (currentMgDetail && currentMgDetail.pkg === target.pkg) {
@@ -4344,7 +4397,7 @@
             showToast(t("guard.saved", { pkg: nicePkgLabel(target.pkg) }));
           } else {
             if (stillSame) this.checked = !checked;
-            showToast(r?.err || "Failed");
+            showToast(r?.err || t("err.failed"));
           }
         } finally {
           if (currentMgDetail && currentMgDetail.pkg === target.pkg) {
@@ -4370,7 +4423,7 @@
           if (stillSame) this.textContent = t(target.disabled ? "guard.enable_pkg" : "guard.disable_pkg");
           loadAppCtrlState(true);
         } else {
-          showToast(r?.err || "Protected");
+          showToast(r?.err || t("err.protected"));
         }
       } finally {
         if (currentMgDetail && currentMgDetail.pkg === target.pkg) {
@@ -4382,6 +4435,7 @@
     });
 
     // Sliders (smooth drag + save on change)
+    document.querySelectorAll('input[type="range"]').forEach(updateRangeVisual);
     const bindRange = (rid, lid, unit, key, extraChange, onInput) => {
       const el = $(rid);
       if (!el) return;
@@ -4389,35 +4443,54 @@
       el.addEventListener("pointerup", () => { isInteracting = false; });
       el.addEventListener("pointercancel", () => { isInteracting = false; });
       el.addEventListener("input", () => {
+        updateRangeVisual(el);
         setText(lid, `${el.value}${unit}`);
         if (onInput) onInput(Number(el.value), el);
       });
       el.addEventListener("change", async () => {
         isInteracting = false;
         const val = Number(el.value);
+        updateRangeVisual(el);
         if (lastStateData?.config) lastStateData.config[key] = val;
         if (extraChange) await extraChange(val);
         else await saveConf(key, val);
       });
     };
     bindRange("rng-saver-pct", "lbl-saver-pct", "%", "battery_saver_auto_pct");
-    bindRange("rng-lim-stop", "lbl-lim-stop", "%", "charge_limit_stop", async (stopV) => {
+    bindRange("rng-lim-stop", "lbl-lim-stop", "%", "charge_limit_stop", async (rawStop) => {
+      const stopV = Math.max(50, rawStop);
+      if (stopV !== rawStop && $("rng-lim-stop")) {
+        $("rng-lim-stop").value = stopV;
+        setText("lbl-lim-stop", `${stopV}%`);
+        updateRangeVisual($("rng-lim-stop"));
+      }
+      if (lastStateData?.config) lastStateData.config.charge_limit_stop = stopV;
       await saveConf("charge_limit_stop", stopV);
       const resEl = $("rng-lim-res");
       const curRes = Number(resEl ? resEl.value : (lastStateData?.config?.charge_limit_resume ?? 70));
       if (curRes > stopV - 2) {
         const fixed = Math.max(20, stopV - 2);
-        if (resEl) resEl.value = fixed;
+        if (resEl) {
+          resEl.value = fixed;
+          updateRangeVisual(resEl);
+        }
         setText("lbl-lim-res", `${fixed}%`);
         if (lastStateData?.config) lastStateData.config.charge_limit_resume = fixed;
         await saveConf("charge_limit_resume", fixed);
       }
-    }, (stopV) => {
+    }, (rawStop, el) => {
+      const stopV = Math.max(50, rawStop);
+      if (stopV !== rawStop) {
+        el.value = stopV;
+        setText("lbl-lim-stop", `${stopV}%`);
+        updateRangeVisual(el);
+      }
       const resEl = $("rng-lim-res");
       if (resEl && Number(resEl.value) > stopV - 2) {
         const fixed = Math.max(20, stopV - 2);
         resEl.value = fixed;
         setText("lbl-lim-res", `${fixed}%`);
+        updateRangeVisual(resEl);
       }
     });
     bindRange("rng-lim-res", "lbl-lim-res", "%", "charge_limit_resume", async (resV) => {
@@ -4426,6 +4499,7 @@
       if (clamped !== resV && $("rng-lim-res")) {
         $("rng-lim-res").value = clamped;
         setText("lbl-lim-res", `${clamped}%`);
+        updateRangeVisual($("rng-lim-res"));
       }
       if (lastStateData?.config) lastStateData.config.charge_limit_resume = clamped;
       await saveConf("charge_limit_resume", clamped);
@@ -4435,10 +4509,34 @@
       if (clamped !== resV) {
         el.value = clamped;
         setText("lbl-lim-res", `${clamped}%`);
+        updateRangeVisual(el);
       }
     });
     bindRange("rng-tguard", "lbl-tguard", "°C", "charge_temp_limit_c");
     bindRange("rng-twarn", "lbl-twarn", "°C", "temp_warn_c");
+
+    document.querySelectorAll(".rng-step-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rid = btn.getAttribute("data-rng");
+        const step = Number(btn.getAttribute("data-step") || 1);
+        const el = $(rid);
+        if (!el) return;
+        const minAttr = Number(el.min || 0);
+        const maxAttr = Number(el.max || 100);
+        const prev = Number(el.value || minAttr);
+        let next = Math.max(minAttr, Math.min(maxAttr, prev + step));
+        if (rid === "rng-lim-stop") next = Math.max(50, next);
+        if (rid === "rng-lim-res") {
+          const stopV = Number($("rng-lim-stop")?.value || 80);
+          next = Math.min(next, Math.max(20, stopV - 2));
+        }
+        if (next === prev) return;
+        el.value = String(next);
+        updateRangeVisual(el);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    });
 
     $("inp-sleep-start")?.addEventListener("change", async (e) => {
       if (!e.target.value) return;
@@ -4507,6 +4605,7 @@
       rngAnim.addEventListener("pointerup", () => { isInteracting = false; });
       rngAnim.addEventListener("pointercancel", () => { isInteracting = false; });
       rngAnim.addEventListener("input", () => {
+        updateRangeVisual(rngAnim);
         const norm = normAnimScale(Number(rngAnim.value) / 100);
         setActiveSeg("anim-seg", "data-an", norm);
         setText("lbl-anim", fmtAnimLabel(norm));
@@ -4648,6 +4747,7 @@
       el.addEventListener("pointerup", () => { isInteracting = false; });
       el.addEventListener("pointercancel", () => { isInteracting = false; });
       el.addEventListener("input", () => {
+        updateRangeVisual(el);
         kcalDirty = true;
         setText(kLbls[idx], el.value);
         setActiveSeg("kcal-preset-seg", "data-kp", "custom");
@@ -4665,7 +4765,11 @@
       const p = KCAL_PRESETS[v] || KCAL_PRESETS.stock;
       kcalDirty = false;
       p.forEach((val, idx) => {
-        if ($(kRngs[idx])) $(kRngs[idx]).value = val;
+        const kel = $(kRngs[idx]);
+        if (kel) {
+          kel.value = val;
+          updateRangeVisual(kel);
+        }
         setText(kLbls[idx], val);
       });
       try {
@@ -4959,10 +5063,25 @@
     if (tel && (tel.dis || tel.chg)) lastTelData = tel;
     if (st && st.ok) applyState(st);
 
+    let navDone = false;
     if (HAS_NATIVE && typeof window.FlowNative.getInitialTab === "function") {
       try {
         const initRoute = window.FlowNative.getInitialTab();
-        if (initRoute) window.__flowNavigate(initRoute);
+        if (initRoute) {
+          window.__flowNavigate(initRoute);
+          navDone = true;
+        }
+      } catch (e) {}
+    }
+    if (!navDone) {
+      try {
+        const rawRt = sessionStorage.getItem("fe_last_route");
+        if (rawRt) {
+          const parsed = JSON.parse(rawRt);
+          if (parsed && parsed.tab && parsed.ts && (Date.now() - Number(parsed.ts) < 15000) && $(parsed.tab)) {
+            navigateTo(parsed.tab, parsed.sub || "");
+          }
+        }
       } catch (e) {}
     }
 

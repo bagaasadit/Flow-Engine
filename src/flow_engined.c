@@ -27,7 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FLOW_ENGINE_VERSION "v2.5.2"
+#define FLOW_ENGINE_VERSION "v2.5.3"
 #define APP_LABELS_PATH "/data/adb/flow_engine/run/app_labels.json"
 #define APP_ICONS_DIR "/data/adb/flow_engine/run/icons"
 #define THUMBS_DIR "/data/adb/flow_engine/run/thumbs"
@@ -572,6 +572,8 @@ typedef struct {
     int chg_supply_count;
 
     char cur_max_path[160];
+    char cur_en_path[160];
+    int cur_limit_mode; /* 0=none, 1=qcom_restrict, 2=sysfs_fcc */
     int cur_limit_supported;
     long stock_charge_max_ua;
 
@@ -671,16 +673,31 @@ static unsigned int parse_cpu_list_mask(const char *cpus_str) {
     return mask;
 }
 
+static int is_sysfs_truly_writable(const char *path) {
+    struct stat st;
+    if (!path || !path[0]) return 0;
+    if (stat(path, &st) != 0) return 0;
+    if ((st.st_mode & 0222) == 0) return 0;
+    return access(path, W_OK) == 0;
+}
+
 static long read_stock_charge_cur_ua(void) {
     long v = read_file_long(STOCK_CHG_CUR_PATH, 0);
     return (v >= 500000) ? v : 0;
 }
 
 static void snapshot_stock_charge_cur(const HwCaps *hc) {
-    if (!hc->cur_limit_supported || !hc->cur_max_path[0]) return;
+    if (!hc->cur_limit_supported) return;
     if (access(STOCK_CHG_CUR_PATH, F_OK) == 0) return;
-    if (access(hc->cur_max_path, R_OK) != 0) return;
-    long v = read_file_long(hc->cur_max_path, 0);
+    long v = 0;
+    if (hc->cur_limit_mode == 1) {
+        v = hc->stock_charge_max_ua;
+        if (v < 500000) v = read_file_long("/sys/class/power_supply/battery/constant_charge_current_max", 0);
+        if (v < 500000) v = read_file_long("/sys/class/power_supply/main/constant_charge_current_max", 0);
+    } else {
+        if (!hc->cur_max_path[0] || access(hc->cur_max_path, R_OK) != 0) return;
+        v = read_file_long(hc->cur_max_path, 0);
+    }
     if (v < 500000) return;
     int fd = open(STOCK_CHG_CUR_PATH, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (fd < 0) return;
@@ -690,7 +707,12 @@ static void snapshot_stock_charge_cur(const HwCaps *hc) {
 }
 
 static void restore_stock_charge_cur(const HwCaps *hc) {
-    if (!hc->cur_limit_supported || !hc->cur_max_path[0]) return;
+    if (!hc->cur_limit_supported) return;
+    if (hc->cur_limit_mode == 1) {
+        if (hc->cur_en_path[0]) write_file_long(hc->cur_en_path, 0);
+        return;
+    }
+    if (!hc->cur_max_path[0]) return;
     long stock = read_stock_charge_cur_ua();
     if (stock < 500000) stock = hc->stock_charge_max_ua;
     if (stock >= 500000) {
@@ -1021,20 +1043,51 @@ static void probe_power_nodes(HwCaps *hc) {
         }
     }
 
-    static const char *const cur_nodes[] = {
+    static const char *const stock_nodes[] = {
         "/sys/class/power_supply/battery/constant_charge_current_max",
         "/sys/class/power_supply/main/constant_charge_current_max",
     };
-    for (size_t i = 0; i < sizeof(cur_nodes) / sizeof(cur_nodes[0]); i++) {
-        if (access(cur_nodes[i], W_OK) == 0) {
-            long v = read_file_long(cur_nodes[i], 0);
-            snprintf(hc->cur_max_path, sizeof(hc->cur_max_path), "%s", cur_nodes[i]);
-            hc->stock_charge_max_ua = read_stock_charge_cur_ua();
-            if (hc->stock_charge_max_ua < 500000 && v >= 500000) hc->stock_charge_max_ua = v;
-            hc->cur_limit_supported = 1;
-            break;
+    hc->stock_charge_max_ua = read_stock_charge_cur_ua();
+    if (hc->stock_charge_max_ua < 500000) {
+        for (size_t i = 0; i < sizeof(stock_nodes) / sizeof(stock_nodes[0]); i++) {
+            long sv = read_file_long(stock_nodes[i], 0);
+            if (sv >= 500000) {
+                hc->stock_charge_max_ua = sv;
+                break;
+            }
         }
     }
+
+    if (is_sysfs_truly_writable("/sys/class/qcom-battery/restrict_chg") &&
+        is_sysfs_truly_writable("/sys/class/qcom-battery/restrict_cur")) {
+        snprintf(hc->cur_en_path, sizeof(hc->cur_en_path), "/sys/class/qcom-battery/restrict_chg");
+        snprintf(hc->cur_max_path, sizeof(hc->cur_max_path), "/sys/class/qcom-battery/restrict_cur");
+        hc->cur_limit_mode = 1;
+        hc->cur_limit_supported = 1;
+    } else {
+        static const char *const cur_nodes[] = {
+            "/sys/class/power_supply/battery/constant_charge_current_max",
+            "/sys/class/power_supply/main/constant_charge_current_max",
+            "/sys/class/power_supply/battery/input_current_max",
+        };
+        for (size_t i = 0; i < sizeof(cur_nodes) / sizeof(cur_nodes[0]); i++) {
+            if (is_sysfs_truly_writable(cur_nodes[i])) {
+                long v = read_file_long(cur_nodes[i], 0);
+                snprintf(hc->cur_max_path, sizeof(hc->cur_max_path), "%s", cur_nodes[i]);
+                if (hc->stock_charge_max_ua < 500000 && v >= 500000) hc->stock_charge_max_ua = v;
+                hc->cur_limit_mode = 2;
+                hc->cur_limit_supported = 1;
+                break;
+            }
+        }
+    }
+}
+
+static int is_valid_home_launcher(const char *pkg) {
+    if (!pkg || !pkg[0] || !strchr(pkg, '.')) return 0;
+    if (strcmp(pkg, "com.android.settings") == 0) return 0;
+    if (strcmp(pkg, "android") == 0) return 0;
+    return 1;
 }
 
 static void detect_home_and_ime(char *home_out, size_t home_sz, char *ime_out, size_t ime_sz) {
@@ -1056,7 +1109,7 @@ static void detect_home_and_ime(char *home_out, size_t home_sz, char *ime_out, s
                     *sl = '\0';
                     char *p = ln;
                     while (*p == ' ' || *p == '\t') p++;
-                    if (strchr(p, '.')) {
+                    if (is_valid_home_launcher(p)) {
                         snprintf(home_out, home_sz, "%s", p);
                         break;
                     }
@@ -1065,7 +1118,6 @@ static void detect_home_and_ime(char *home_out, size_t home_sz, char *ime_out, s
             }
         }
         db_free(&hout);
-        if (!home_out[0]) snprintf(home_out, home_sz, "com.android.launcher3");
     }
     if (ime_out && ime_sz > 0) {
         DynBuf iout;
@@ -1312,6 +1364,8 @@ static void write_hw_caps_env(const HwCaps *hc) {
     env_safe_copy(hc->ime_pkg, s_ime, sizeof(s_ime));
     env_safe_copy(hc->chg_sw_label, s_csw, sizeof(s_csw));
 
+    const char *cur_mode_str = (hc->cur_limit_mode == 1) ? "qcom_restrict"
+                               : ((hc->cur_limit_mode == 2) ? "sysfs_fcc" : "none");
     fprintf(f,
             "DEVICE_NAME='%s'\nIS_MIATOLL=%d\nIS_FLOW_KERNEL=%d\nSDK_INT=%d\nMEM_TOTAL_MB=%ld\n"
             "CPU_CLUSTERS=%d\nCPU_LITTLE_DIR='%s'\nCPU_BIG_DIR='%s'\n"
@@ -1321,7 +1375,7 @@ static void write_hw_caps_env(const HwCaps *hc) {
             "IO_SCHED_PATH='%s'\nIO_WBT_PATH='%s'\n"
             "BACKLIGHT_PATH='%s'\nDRM_DPMS_PATH='%s'\n"
             "CHG_SW_PATH='%s'\nCHG_SW_EN='%s'\nCHG_SW_DIS='%s'\nCHG_SW_LABEL='%s'\nBYPASS_SUPPORTED=%d\n"
-            "CUR_MAX_PATH='%s'\nCUR_LIMIT_SUPPORTED=%d\nSTOCK_CHARGE_MAX_UA=%ld\n"
+            "CUR_MAX_PATH='%s'\nCUR_EN_PATH='%s'\nCUR_LIMIT_MODE='%s'\nCUR_LIMIT_SUPPORTED=%d\nSTOCK_CHARGE_MAX_UA=%ld\n"
             "CUR_INVERT=%d\nCUR_DIV=%ld\nCPUSET_BG_CPUS='%s'\nTOP_APP_PROCS='%s'\n"
             "KCAL_AVAILABLE=%d\nRRO_AVAILABLE=%d\nHOME_LAUNCHER='%s'\nIME_PKG='%s'\n"
             "GAME_MODE_SUPPORTED=%d\nGAME_DOWNSCALE_SUPPORTED=%d\nSOFT_HIB_NATIVE=%d\n",
@@ -1333,7 +1387,7 @@ static void write_hw_caps_env(const HwCaps *hc) {
             hc->io_sched_path, hc->io_wbt_path,
             hc->backlight_path, hc->drm_dpms_path,
             hc->chg_sw_path, hc->chg_sw_en, hc->chg_sw_dis, s_csw, hc->bypass_supported,
-            hc->cur_max_path, hc->cur_limit_supported, hc->stock_charge_max_ua,
+            hc->cur_max_path, hc->cur_en_path, cur_mode_str, hc->cur_limit_supported, hc->stock_charge_max_ua,
             hc->current_invert, hc->current_div, hc->cpuset_bg_cpus, hc->top_app_procs,
             hc->kcal_available, hc->rro_available, s_hla, s_ime,
             hc->game_mode_supported, hc->game_downscale_supported, hc->soft_hib_native);
@@ -1524,11 +1578,11 @@ static void init_default_config(FlowConfig *c) {
     c->game_lock_brightness = 1;
     snprintf(c->kernel_profile, sizeof(c->kernel_profile), "flow_default");
     snprintf(c->kcal_preset, sizeof(c->kcal_preset), "stock");
-    c->mobile_data_always_on = 0;
+    c->mobile_data_always_on = 1;
     snprintf(c->anim_scale, sizeof(c->anim_scale), "1.0");
     snprintf(c->scroll_mode, sizeof(c->scroll_mode), "stock");
     snprintf(c->touch_slop_mode, sizeof(c->touch_slop_mode), "stock");
-    c->disable_blurs = 1;
+    c->disable_blurs = 0;
     c->auto_restrict_bg = 1;
     c->app_freezer = 1;
     c->battery_saver_enabled = 0;
@@ -2733,7 +2787,7 @@ static int update_health_tracker(HealthTracker *ht, const BatteryInfo *b, int pa
         if (ht->active && !ht->was_paused && !ht->reached_full) {
             int above_peak = (b->capacity > ht->peak_soc) ||
                              (b->capacity == ht->peak_soc &&
-                              (ht->peak_uah <= 0 || b->charge_counter_uah > ht->peak_uah));
+                              (ht->peak_uah <= 0 || b->charge_counter_uah >= ht->peak_uah));
             if (b->capacity > ht->peak_soc) ht->peak_soc = b->capacity;
             if (b->charge_counter_uah > ht->peak_uah) ht->peak_uah = b->charge_counter_uah;
             if (above_peak) {
@@ -2797,7 +2851,7 @@ static int update_health_tracker(HealthTracker *ht, const BatteryInfo *b, int pa
     if (!ht->reached_full) {
         int above_peak = (b->capacity > ht->peak_soc) ||
                          (b->capacity == ht->peak_soc &&
-                          (ht->peak_uah <= 0 || b->charge_counter_uah > ht->peak_uah));
+                          (ht->peak_uah <= 0 || b->charge_counter_uah >= ht->peak_uah));
         if (b->capacity > ht->peak_soc) ht->peak_soc = b->capacity;
         if (b->charge_counter_uah > ht->peak_uah) ht->peak_uah = b->charge_counter_uah;
         long delta = (ht->prev_uah > 0 && b->charge_counter_uah > 0)
@@ -4635,7 +4689,7 @@ static void sync_bypass_notification(const FlowConfig *cfg,
     if (cfg->bypass_notify && b->usb_online) {
         if (strcmp(charge_state, "bypass") == 0) {
             desired = cfg->bypass_charging ? 1 : 2;
-        } else if (strcmp(charge_state, "limit_reached") == 0) {
+        } else if (strcmp(charge_state, "limit_reached") == 0 && !cfg->charge_limit_notify) {
             desired = 3;
         }
     }
@@ -8596,63 +8650,337 @@ static int find_diskapp_idx(const DiskApp *arr, int cnt, const char *pkg) {
     return -1;
 }
 
+typedef struct {
+    char pkg[128];
+    char data_dir[256];
+} PkgDataMap;
+
+static int is_valid_disk_pkg(const char *s) {
+    if (!s) return 0;
+    size_t len = strlen(s);
+    if (len < 3 || len >= 127) return 0;
+    if (s[0] == '.' || s[len - 1] == '.') return 0;
+    int has_dot = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '.') {
+            if (s[i - 1] == '.') return 0;
+            has_dot = 1;
+            continue;
+        }
+        if (isalnum(c) || c == '_' || c == '-') continue;
+        return 0;
+    }
+    return has_dot;
+}
+
+static unsigned long long sum_dir_fd_fast(int dfd, int depth, int *budget) {
+    if (dfd < 0) return 0ULL;
+    DIR *d = fdopendir(dfd);
+    if (!d) {
+        close(dfd);
+        return 0ULL;
+    }
+    unsigned long long tot = 0ULL;
+    struct dirent *de;
+    while (*budget > 0 && (de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        unsigned char dt = de->d_type;
+        if (dt == DT_LNK || dt == DT_FIFO || dt == DT_SOCK || dt == DT_CHR || dt == DT_BLK) continue;
+        (*budget)--;
+        if (dt == DT_DIR) {
+            if (depth < 12) {
+                int sfd = openat(dirfd(d), de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                if (sfd >= 0) tot += sum_dir_fd_fast(sfd, depth + 1, budget);
+            }
+            continue;
+        }
+        struct stat st;
+        if (fstatat(dirfd(d), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (S_ISLNK(st.st_mode)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 12) {
+                int sfd = openat(dirfd(d), de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                if (sfd >= 0) tot += sum_dir_fd_fast(sfd, depth + 1, budget);
+            }
+        } else if (S_ISREG(st.st_mode)) {
+            tot += (unsigned long long)st.st_size;
+        }
+    }
+    closedir(d);
+    return tot;
+}
+
+static unsigned long long sum_path_fast(const char *path, int max_budget) {
+    if (!path || !path[0]) return 0ULL;
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) return 0ULL;
+    int bgt = max_budget;
+    return sum_dir_fd_fast(fd, 0, &bgt);
+}
+
+static void sum_app_data_fd_fast(int dfd, int depth, int in_cache, int *budget,
+                                 unsigned long long *data_b, unsigned long long *cache_b) {
+    if (dfd < 0) return;
+    DIR *d = fdopendir(dfd);
+    if (!d) {
+        close(dfd);
+        return;
+    }
+    struct dirent *de;
+    while (*budget > 0 && (de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        if (strcmp(de->d_name, ".flow_trash") == 0) continue;
+        unsigned char dt = de->d_type;
+        if (dt == DT_LNK || dt == DT_FIFO || dt == DT_SOCK || dt == DT_CHR || dt == DT_BLK) continue;
+        (*budget)--;
+        if (dt == DT_DIR) {
+            if (depth < 14) {
+                int sub_cache = in_cache ||
+                                (strcmp(de->d_name, "cache") == 0 ||
+                                 strcmp(de->d_name, "code_cache") == 0);
+                int sfd = openat(dirfd(d), de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                if (sfd >= 0) sum_app_data_fd_fast(sfd, depth + 1, sub_cache, budget, data_b, cache_b);
+            }
+            continue;
+        }
+        struct stat st;
+        if (fstatat(dirfd(d), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (S_ISLNK(st.st_mode)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 14) {
+                int sub_cache = in_cache ||
+                                (strcmp(de->d_name, "cache") == 0 ||
+                                 strcmp(de->d_name, "code_cache") == 0);
+                int sfd = openat(dirfd(d), de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                if (sfd >= 0) sum_app_data_fd_fast(sfd, depth + 1, sub_cache, budget, data_b, cache_b);
+            }
+        } else if (S_ISREG(st.st_mode)) {
+            if (in_cache) *cache_b += (unsigned long long)st.st_size;
+            else *data_b += (unsigned long long)st.st_size;
+        }
+    }
+    closedir(d);
+}
+
+static int scan_app_data_path(const char *path, int in_cache,
+                              unsigned long long *data_b, unsigned long long *cache_b,
+                              int *budget) {
+    if (!path || !path[0]) return 0;
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    sum_app_data_fd_fast(fd, 0, in_cache, budget, data_b, cache_b);
+    return 1;
+}
+
+static int load_pkg_data_map(PkgDataMap *map, int max_n) {
+    FILE *f = fopen("/data/system/packages.list", "r");
+    if (!f) return 0;
+    int cnt = 0;
+    char line[1024];
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '#') continue;
+        char *savep = NULL;
+        char *tok_pkg = strtok_r(p, " \t\r\n", &savep);
+        char *tok_uid = strtok_r(NULL, " \t\r\n", &savep);
+        char *tok_dbg = strtok_r(NULL, " \t\r\n", &savep);
+        char *tok_dir = strtok_r(NULL, " \t\r\n", &savep);
+        (void)tok_uid;
+        (void)tok_dbg;
+        if (!tok_pkg || !tok_dir || !is_valid_disk_pkg(tok_pkg)) continue;
+        if (tok_dir[0] != '/') continue;
+        int idx = -1;
+        for (int i = 0; i < cnt; i++) {
+            if (strcmp(map[i].pkg, tok_pkg) == 0) { idx = i; break; }
+        }
+        if (idx < 0) {
+            if (cnt >= max_n) continue;
+            idx = cnt++;
+            snprintf(map[idx].pkg, sizeof(map[idx].pkg), "%s", tok_pkg);
+            snprintf(map[idx].data_dir, sizeof(map[idx].data_dir), "%s", tok_dir);
+        } else if (strncmp(tok_dir, "/data/", 6) == 0 && strncmp(map[idx].data_dir, "/data/", 6) != 0) {
+            snprintf(map[idx].data_dir, sizeof(map[idx].data_dir), "%s", tok_dir);
+        }
+    }
+    fclose(f);
+    return cnt;
+}
+
+typedef struct {
+    DiskApp *arr;
+    char (*apk_paths)[PATH_MAX];
+    const PkgDataMap *pmap;
+    int pmap_cnt;
+    int cnt;
+    const char *ext_root;
+    pthread_mutex_t mu;
+    int next_idx;
+} DiskScanCtx;
+
+static void scan_one_disk_app(DiskScanCtx *ctx, int idx) {
+    DiskApp *a = &ctx->arr[idx];
+    if (!a->pkg[0]) return;
+    const char *apk_path = ctx->apk_paths ? ctx->apk_paths[idx] : "";
+    if (apk_path[0] == '/') {
+        if (strncmp(apk_path, "/data/app/", 10) == 0) {
+            char apk_dir[PATH_MAX];
+            snprintf(apk_dir, sizeof(apk_dir), "%s", apk_path);
+            char *sl = strrchr(apk_dir, '/');
+            if (sl && sl > apk_dir + 10) {
+                *sl = '\0';
+                a->app_b = sum_path_fast(apk_dir, 30000);
+            } else {
+                struct stat ast;
+                if (lstat(apk_path, &ast) == 0 && S_ISREG(ast.st_mode)) {
+                    a->app_b = (unsigned long long)ast.st_size;
+                }
+            }
+        } else {
+            struct stat ast;
+            if (lstat(apk_path, &ast) == 0 && S_ISREG(ast.st_mode)) {
+                a->app_b = (unsigned long long)ast.st_size;
+            }
+        }
+    }
+
+    const char *mapped_dir = NULL;
+    if (ctx->pmap) {
+        for (int j = 0; j < ctx->pmap_cnt; j++) {
+            if (strcmp(ctx->pmap[j].pkg, a->pkg) == 0) {
+                mapped_dir = ctx->pmap[j].data_dir;
+                break;
+            }
+        }
+    }
+
+    int budget = 250000;
+    char ce_dir[PATH_MAX];
+    if (mapped_dir && mapped_dir[0] == '/') {
+        snprintf(ce_dir, sizeof(ce_dir), "%s", mapped_dir);
+    } else {
+        snprintf(ce_dir, sizeof(ce_dir), "/data/user/0/%s", a->pkg);
+    }
+    scan_app_data_path(ce_dir, 0, &a->data_b, &a->cache_b, &budget);
+
+    char de_dir[PATH_MAX];
+    snprintf(de_dir, sizeof(de_dir), "/data/user_de/0/%s", a->pkg);
+    if (strcmp(de_dir, ce_dir) != 0) {
+        scan_app_data_path(de_dir, 0, &a->data_b, &a->cache_b, &budget);
+    }
+
+    char ext_data[PATH_MAX];
+    snprintf(ext_data, sizeof(ext_data), "%s/Android/data/%s", ctx->ext_root, a->pkg);
+    if (scan_app_data_path(ext_data, 0, &a->data_b, &a->cache_b, &budget)) {
+        a->has_ext_data = 1;
+    }
+
+    char ext_obb[PATH_MAX];
+    snprintf(ext_obb, sizeof(ext_obb), "%s/Android/obb/%s", ctx->ext_root, a->pkg);
+    scan_app_data_path(ext_obb, 0, &a->data_b, &a->cache_b, &budget);
+}
+
+static void *disk_scan_worker(void *arg) {
+    DiskScanCtx *ctx = (DiskScanCtx *)arg;
+    for (;;) {
+        pthread_mutex_lock(&ctx->mu);
+        int idx = ctx->next_idx++;
+        pthread_mutex_unlock(&ctx->mu);
+        if (idx >= ctx->cnt) break;
+        scan_one_disk_app(ctx, idx);
+    }
+    return NULL;
+}
+
 static int parse_diskstats_apps(DiskApp **out_arr) {
     DiskApp *arr = calloc(MAX_DISK_APPS, sizeof(DiskApp));
     if (!arr) return 0;
     for (int i = 0; i < MAX_DISK_APPS; i++) arr[i].unused_days = -1;
+    PkgDataMap *pmap = calloc(MAX_DISK_APPS, sizeof(PkgDataMap));
+    int pmap_cnt = pmap ? load_pkg_data_map(pmap, MAX_DISK_APPS) : 0;
+    char (*apk_paths)[PATH_MAX] = calloc(MAX_DISK_APPS, sizeof(*apk_paths));
     int cnt = 0;
 
+    char root[PATH_MAX];
+    get_sdcard_root(root);
+    char ext_root[PATH_MAX];
+    if (access("/data/media/0/Android/data", F_OK) == 0) {
+        snprintf(ext_root, sizeof(ext_root), "/data/media/0");
+    } else {
+        snprintf(ext_root, sizeof(ext_root), "%s", root);
+    }
+
     {
-        DynBuf ds;
-        db_init(&ds, 16384);
-        char *dargv[] = {"dumpsys", "diskstats", NULL};
-        if (run_exec_capture_timeout("/system/bin/dumpsys", dargv, &ds, 15) == 0 && ds.data) {
-            for (char *line = ds.data; line && *line;) {
+        DynBuf pf;
+        db_init(&pf, 32768);
+        char *pargv[] = {"pm", "list", "packages", "-f", NULL};
+        if (run_exec_capture_timeout("/system/bin/pm", pargv, &pf, 15) == 0 && pf.data) {
+            for (char *line = pf.data; line && *line;) {
                 char *nl = strchr(line, '\n');
                 if (nl) *nl = '\0';
-                if (strncmp(line, "Package Names: [", 16) == 0) {
-                    const char *p = line + 16;
-                    while (*p && cnt < MAX_DISK_APPS) {
-                        const char *q1 = strchr(p, '"');
-                        if (!q1) break;
-                        const char *q2 = strchr(q1 + 1, '"');
-                        if (!q2) break;
-                        size_t nlen = (size_t)(q2 - q1 - 1);
-                        if (nlen > 0 && nlen < sizeof(arr[cnt].pkg)) {
-                            memcpy(arr[cnt].pkg, q1 + 1, nlen);
-                            arr[cnt].pkg[nlen] = '\0';
-                        } else {
-                            arr[cnt].pkg[0] = '\0';
-                        }
-                        cnt++;
-                        p = q2 + 1;
-                    }
-                } else if (strncmp(line, "App Sizes: [", 12) == 0 ||
-                           strncmp(line, "App Data Sizes: [", 17) == 0 ||
-                           strncmp(line, "Cache Sizes: [", 14) == 0) {
-                    int kind = (line[0] == 'C') ? 2 : (line[4] == 'D' ? 1 : 0);
-                    const char *p = strchr(line, '[');
-                    if (p) {
-                        p++;
-                        int idx = 0;
-                        while (*p && idx < cnt) {
-                            while (*p && !isdigit((unsigned char)*p) && *p != ']') p++;
-                            if (!*p || *p == ']') break;
-                            char *end = NULL;
-                            unsigned long long v = strtoull(p, &end, 10);
-                            if (kind == 0) arr[idx].app_b = v;
-                            else if (kind == 1) arr[idx].data_b = v;
-                            else arr[idx].cache_b = v;
-                            idx++;
-                            p = end;
+                char *p = line;
+                if (strncmp(p, "package:", 8) == 0) p += 8;
+                size_t l = strlen(p);
+                while (l > 0 && (p[l - 1] == '\r' || p[l - 1] == ' ')) p[--l] = '\0';
+                char *eq = strrchr(p, '=');
+                if (eq && eq > p) {
+                    *eq = '\0';
+                    const char *apk_path = p;
+                    const char *pkg = eq + 1;
+                    if (is_valid_disk_pkg(pkg) && cnt < MAX_DISK_APPS &&
+                        find_diskapp_idx(arr, cnt, pkg) < 0) {
+                        int idx = cnt++;
+                        snprintf(arr[idx].pkg, sizeof(arr[idx].pkg), "%s", pkg);
+                        if (apk_paths) {
+                            snprintf(apk_paths[idx], sizeof(apk_paths[idx]), "%s", apk_path);
                         }
                     }
                 }
                 line = nl ? (nl + 1) : NULL;
             }
         }
-        db_free(&ds);
+        db_free(&pf);
     }
+
+    if (cnt == 0 && pmap && pmap_cnt > 0) {
+        for (int i = 0; i < pmap_cnt && cnt < MAX_DISK_APPS; i++) {
+            snprintf(arr[cnt].pkg, sizeof(arr[cnt].pkg), "%s", pmap[i].pkg);
+            cnt++;
+        }
+    }
+
+    if (cnt > 0) {
+        DiskScanCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.arr = arr;
+        ctx.apk_paths = apk_paths;
+        ctx.pmap = pmap;
+        ctx.pmap_cnt = pmap_cnt;
+        ctx.cnt = cnt;
+        ctx.ext_root = ext_root;
+        pthread_mutex_init(&ctx.mu, NULL);
+        ctx.next_idx = 0;
+
+        int nthreads = (cnt < 6) ? cnt : 6;
+        pthread_t tids[6];
+        int spawned = 0;
+        for (int t = 0; t < nthreads; t++) {
+            if (pthread_create(&tids[spawned], NULL, disk_scan_worker, &ctx) == 0) {
+                spawned++;
+            }
+        }
+        if (spawned == 0) {
+            disk_scan_worker(&ctx);
+        } else {
+            for (int t = 0; t < spawned; t++) {
+                pthread_join(tids[t], NULL);
+            }
+        }
+        pthread_mutex_destroy(&ctx.mu);
+    }
+    free(apk_paths);
+    free(pmap);
 
     {
         DynBuf u3;
@@ -8741,14 +9069,13 @@ static int parse_diskstats_apps(DiskApp **out_arr) {
         db_free(&us);
     }
 
-    char root[PATH_MAX];
-    get_sdcard_root(root);
     for (int i = 0; i < cnt; i++) {
-        unsigned long long data_part = (arr[i].data_b > arr[i].cache_b) ? arr[i].data_b : arr[i].cache_b;
-        arr[i].total_b = arr[i].app_b + data_part;
-        char ed[PATH_MAX];
-        snprintf(ed, sizeof(ed), "%s/Android/data/%s", root, arr[i].pkg);
-        if (access(ed, F_OK) == 0) arr[i].has_ext_data = 1;
+        arr[i].total_b = arr[i].app_b + arr[i].data_b + arr[i].cache_b;
+        if (!arr[i].has_ext_data) {
+            char ed[PATH_MAX];
+            snprintf(ed, sizeof(ed), "%s/Android/data/%s", root, arr[i].pkg);
+            if (access(ed, F_OK) == 0) arr[i].has_ext_data = 1;
+        }
     }
 
     *out_arr = arr;
@@ -10689,6 +11016,8 @@ int main(int argc, char **argv) {
         snapshot_stock_charge_cur(&hw);
         write_hw_caps_env(&hw);
         snapshot_stock_tuning(&hw);
+        run_quiet_cmd_tmo(CTL_BIN_PATH " sync_rom_tweaks", 10);
+        maybe_reload_config(&cfg, 1);
         if (ipc_init_server() == 0) {
             sync_companion_ipc_file(1);
             if (pthread_create(&g_ipc_thread, NULL, ipc_server_thread_fn, NULL) == 0) {
@@ -10761,6 +11090,8 @@ int main(int argc, char **argv) {
     time_t full_zero_since = 0;
     int limit_alert_notified = 0;
     time_t last_limit_alert_ts = 0;
+    int thermal_guard_notified = 0;
+    time_t last_home_retry_ts = 0;
     time_t last_cycle_save = time(NULL);
     time_t last_prop_update = 0;
     time_t last_tel_save = last_cycle_save;
@@ -11094,7 +11425,10 @@ int main(int argc, char **argv) {
                     daemon_paused_charge = 0;
                 }
             }
-            if (!mode_once && !batt.usb_online && daemon_modified_cur) {
+            if (!mode_once && !batt.usb_online &&
+                (daemon_modified_cur ||
+                 (hw.cur_limit_mode == 1 && hw.cur_en_path[0] &&
+                  read_file_long(hw.cur_en_path, 0) == 1))) {
                 restore_stock_charge_cur(&hw);
                 daemon_modified_cur = 0;
                 last_applied_cur_ua = -1;
@@ -11168,17 +11502,28 @@ int main(int argc, char **argv) {
                         if (!need_cur_write && (now_cur - last_cur_verify_ts >= 10)) {
                             long cur_now = read_file_long(hw.cur_max_path, -1);
                             if (cur_now >= 0 && cur_now != ua) need_cur_write = 1;
+                            if (hw.cur_limit_mode == 1 && hw.cur_en_path[0]) {
+                                long en_now = read_file_long(hw.cur_en_path, -1);
+                                if (en_now != 1) need_cur_write = 1;
+                            }
                             last_cur_verify_ts = now_cur;
                         }
                         if (need_cur_write) {
-                            if (write_file_long(hw.cur_max_path, ua) == 0) {
+                            int ok_cur = (write_file_long(hw.cur_max_path, ua) == 0);
+                            int ok_en = 1;
+                            if (ok_cur && hw.cur_limit_mode == 1 && hw.cur_en_path[0]) {
+                                ok_en = (write_file_long(hw.cur_en_path, 1) == 0);
+                            }
+                            if (ok_cur && ok_en) {
                                 wrote_chg_hw = 1;
                                 last_applied_cur_ua = ua;
                                 daemon_modified_cur = 1;
                             }
                             last_cur_verify_ts = now_cur;
                         }
-                    } else if (daemon_modified_cur) {
+                    } else if (daemon_modified_cur ||
+                               (hw.cur_limit_mode == 1 && hw.cur_en_path[0] &&
+                                read_file_long(hw.cur_en_path, 0) == 1)) {
                         restore_stock_charge_cur(&hw);
                         daemon_modified_cur = 0;
                         last_applied_cur_ua = -1;
@@ -11191,6 +11536,10 @@ int main(int argc, char **argv) {
         int webui_fg = screen_on ? is_webui_in_foreground(&hw) : 0;
         int health_recorded = 0;
         if (!mode_once) {
+            if (webui_fg && !prev_webui_fg) {
+                run_quiet_cmd_tmo(CTL_BIN_PATH " sync_rom_tweaks", 10);
+                if (maybe_reload_config(&cfg, 1)) cfg_changed = 1;
+            }
             health_recorded = update_health_tracker(&ht, &batt, want_charge == 0, wall_dt);
             maybe_apply_pending_overlay(screen_on, webui_fg);
         }
@@ -11238,6 +11587,10 @@ int main(int argc, char **argv) {
                     limit_alert_notified = 0;
                 }
                 last_limit_alert_ts = 0;
+                if (thermal_guard_notified) {
+                    run_quiet_cmd(CTL_BIN_PATH " notify_charge_alert clear_thermal_guard");
+                    thermal_guard_notified = 0;
+                }
             } else {
                 if (batt.capacity <= 96) {
                     if (full_100_notified) {
@@ -11295,6 +11648,41 @@ int main(int argc, char **argv) {
                     last_limit_alert_ts = now;
                     fired_charge_alert_this_tick = 1;
                 }
+
+                if (!cfg.charge_temp_limit_enabled || strcmp(charge_state, "thermal_cooldown") != 0) {
+                    if (thermal_guard_notified) {
+                        run_quiet_cmd(CTL_BIN_PATH " notify_charge_alert clear_thermal_guard");
+                        thermal_guard_notified = 0;
+                    }
+                } else if (!thermal_guard_notified) {
+                    char acmd[192];
+                    snprintf(acmd, sizeof(acmd), CTL_BIN_PATH " notify_charge_alert thermal_guard %.1f %.0f %d",
+                             batt.temp_c, cfg.charge_temp_limit_c, batt.capacity);
+                    run_quiet_cmd(acmd);
+                    thermal_guard_notified = 1;
+                    fired_charge_alert_this_tick = 1;
+                }
+            }
+        }
+        if (!mode_once && !is_valid_home_launcher(hw.home_launcher) &&
+            (last_home_retry_ts == 0 || (now - last_home_retry_ts >= 15))) {
+            char tmp_home[MAX_PKG_LEN] = {0}, tmp_ime[MAX_PKG_LEN] = {0};
+            detect_home_and_ime(tmp_home, sizeof(tmp_home), tmp_ime, sizeof(tmp_ime));
+            last_home_retry_ts = now;
+            if (is_valid_home_launcher(tmp_home)) {
+                snprintf(hw.home_launcher, sizeof(hw.home_launcher), "%s", tmp_home);
+                if (!hw.ime_pkg[0] && tmp_ime[0]) {
+                    snprintf(hw.ime_pkg, sizeof(hw.ime_pkg), "%s", tmp_ime);
+                }
+                pthread_mutex_lock(&g_cache_mu);
+                snprintf(g_dyn_home, sizeof(g_dyn_home), "%s", hw.home_launcher);
+                if (!g_dyn_ime[0] && hw.ime_pkg[0]) {
+                    snprintf(g_dyn_ime, sizeof(g_dyn_ime), "%s", hw.ime_pkg);
+                }
+                g_dyn_hi_ts = now;
+                pthread_mutex_unlock(&g_cache_mu);
+                write_hw_caps_env(&hw);
+                sync_ui_memcg_shield(&us, &hw, now, 1);
             }
         }
         if (!mode_once) {
@@ -11473,7 +11861,7 @@ int main(int argc, char **argv) {
         if (bypass_notif_state > 0) run_quiet_cmd(CTL_BIN_PATH " notify_bypass clear");
         if (saver_notif_state > 0) run_quiet_cmd(CTL_BIN_PATH " notify_saver clear");
         if (temp_warn_active) run_quiet_cmd(CTL_BIN_PATH " notify_temp_warn clear");
-        if (full_100_notified || limit_alert_notified) run_quiet_cmd(CTL_BIN_PATH " notify_charge_alert clear_all");
+        if (full_100_notified || limit_alert_notified || thermal_guard_notified) run_quiet_cmd(CTL_BIN_PATH " notify_charge_alert clear_all");
         if (daemon_paused_charge && hw.bypass_supported && hw.chg_sw_path[0]) {
             write_file_str(hw.chg_sw_path, hw.chg_sw_en);
         }

@@ -23,6 +23,7 @@ OVERLAYS = [
     {
         "apk": "FlowScrollLongGlide.apk",
         "pkg": "com.flow.engine.overlay.scroll.long_glide",
+        "category": "com.flow.engine.category.scroll",
         "dimens": """<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item name="config_scrollFriction" format="float" type="dimen">0.0022</item>
@@ -33,6 +34,7 @@ OVERLAYS = [
     {
         "apk": "FlowScrollSmooth.apk",
         "pkg": "com.flow.engine.overlay.scroll.smooth",
+        "category": "com.flow.engine.category.scroll",
         "dimens": """<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item name="config_scrollFriction" format="float" type="dimen">0.0055</item>
@@ -43,6 +45,7 @@ OVERLAYS = [
     {
         "apk": "FlowScrollSilky.apk",
         "pkg": "com.flow.engine.overlay.scroll.silky",
+        "category": "com.flow.engine.category.scroll",
         "dimens": """<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item name="config_scrollFriction" format="float" type="dimen">0.0086</item>
@@ -53,6 +56,7 @@ OVERLAYS = [
     {
         "apk": "FlowScrollSnappy.apk",
         "pkg": "com.flow.engine.overlay.scroll.snappy",
+        "category": "com.flow.engine.category.scroll",
         "dimens": """<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item name="config_scrollFriction" format="float" type="dimen">0.032</item>
@@ -63,6 +67,7 @@ OVERLAYS = [
     {
         "apk": "FlowTouchResponsive.apk",
         "pkg": "com.flow.engine.overlay.touch.responsive",
+        "category": None,
         "dimens": """<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <dimen name="config_viewConfigurationTouchSlop">4.0dp</dimen>
@@ -331,6 +336,8 @@ def build_one(item, key_pem: str, cert_der: str, pub_der: str):
         with open(os.path.join(res_dir, "dimens.xml"), "w") as f:
             f.write(item["dimens"])
 
+        cat = item.get("category")
+        cat_attr = f'\n        android:category="{cat}"' if cat else ""
         manifest_path = os.path.join(td, "AndroidManifest.xml")
         with open(manifest_path, "w") as f:
             f.write(
@@ -344,7 +351,7 @@ def build_one(item, key_pem: str, cert_der: str, pub_der: str):
     <overlay
         android:targetPackage="android"
         android:isStatic="false"
-        android:priority="999" />
+        android:priority="999"{cat_attr} />
 </manifest>
 """
             )

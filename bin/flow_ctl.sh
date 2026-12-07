@@ -40,6 +40,7 @@ ADB_HOSTS="$ADB_DIR/hosts"
 ADB_META="$ADB_DIR/meta.txt"
 AUTOSTART_LIST="$DATA_ROOT/autostart_blocked.list"
 APP_LABELS_JSON="$RUN_DIR/app_labels.json"
+GAME_PKGS_FILE="$RUN_DIR/game_pkgs.txt"
 APP_ICONS_DIR="$RUN_DIR/icons"
 SAVER_SNAP="$RUN_DIR/saver_snap.conf"
 SLEEP_SNAP="$RUN_DIR/sleep_snap.conf"
@@ -225,6 +226,15 @@ _condense_cpus_lbl() {
     [ -n "$_lbl" ] && echo "$_lbl" || echo "${_tag} Cluster"
 }
 
+is_sysfs_writable() {
+    _swp="$1"
+    [ -n "$_swp" ] && [ -e "$_swp" ] || return 1
+    case "$(stat -c '%a' "$_swp" 2>/dev/null)" in
+        *[2367]*) [ -w "$_swp" ] ;;
+        *) return 1 ;;
+    esac
+}
+
 probe_hw_caps_sh() {
     DEVICE_NAME=""
     IS_MIATOLL=0
@@ -251,8 +261,7 @@ probe_hw_caps_sh() {
     MEM_TOTAL_MB="$(awk '/^MemTotal:/{printf "%d", int($2/1024); exit}' /proc/meminfo 2>/dev/null)"
     case "$MEM_TOTAL_MB" in ''|*[!0-9]*) MEM_TOTAL_MB=0 ;; esac
 
-    HOME_LAUNCHER="$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | awk -F/ '/\//{gsub(/^[ \t]+|[ \t\r]+$/, "", $1); if (index($1, ".") > 0) { print $1; exit }}')"
-    [ -n "$HOME_LAUNCHER" ] || HOME_LAUNCHER="com.android.launcher3"
+    HOME_LAUNCHER="$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | awk -F/ '/\//{gsub(/^[ \t]+|[ \t\r]+$/, "", $1); if (index($1, ".") > 0 && $1 != "com.android.settings" && $1 != "android") { print $1; exit }}')"
     IME_PKG="$(settings get secure default_input_method 2>/dev/null | cut -d/ -f1 | tr -d '\r\n')"
     case "$IME_PKG" in *.*) ;; *) IME_PKG="" ;; esac
 
@@ -395,18 +404,35 @@ probe_hw_caps_sh() {
         fi
     done
 
-    CUR_MAX_PATH=""; CUR_LIMIT_SUPPORTED=0; STOCK_CHARGE_MAX_UA=0
-    for _cp in /sys/class/power_supply/battery/constant_charge_current_max /sys/class/power_supply/main/constant_charge_current_max; do
-        if [ -w "$_cp" ]; then
-            _cv="$(read_num "$_cp" 0)"
-            CUR_MAX_PATH="$_cp"; CUR_LIMIT_SUPPORTED=1
-            STOCK_CHARGE_MAX_UA="$(read_num "$STOCK_CHG_CUR" 0)"
-            if [ "${STOCK_CHARGE_MAX_UA:-0}" -lt 500000 ] 2>/dev/null && [ "${_cv:-0}" -ge 500000 ] 2>/dev/null; then
-                STOCK_CHARGE_MAX_UA="$_cv"
+    STOCK_CHARGE_MAX_UA="$(read_num "$STOCK_CHG_CUR" 0)"
+    if [ "${STOCK_CHARGE_MAX_UA:-0}" -lt 500000 ] 2>/dev/null; then
+        for _scp in /sys/class/power_supply/battery/constant_charge_current_max /sys/class/power_supply/main/constant_charge_current_max; do
+            _scv="$(read_num "$_scp" 0)"
+            if [ "${_scv:-0}" -ge 500000 ] 2>/dev/null; then
+                STOCK_CHARGE_MAX_UA="$_scv"
+                break
             fi
-            break
-        fi
-    done
+        done
+    fi
+
+    CUR_MAX_PATH=""; CUR_EN_PATH=""; CUR_LIMIT_MODE="none"; CUR_LIMIT_SUPPORTED=0
+    if is_sysfs_writable /sys/class/qcom-battery/restrict_chg && is_sysfs_writable /sys/class/qcom-battery/restrict_cur; then
+        CUR_EN_PATH="/sys/class/qcom-battery/restrict_chg"
+        CUR_MAX_PATH="/sys/class/qcom-battery/restrict_cur"
+        CUR_LIMIT_MODE="qcom_restrict"
+        CUR_LIMIT_SUPPORTED=1
+    else
+        for _cp in /sys/class/power_supply/battery/constant_charge_current_max /sys/class/power_supply/main/constant_charge_current_max; do
+            if is_sysfs_writable "$_cp"; then
+                _cv="$(read_num "$_cp" 0)"
+                CUR_MAX_PATH="$_cp"; CUR_LIMIT_MODE="sysfs_fcc"; CUR_LIMIT_SUPPORTED=1
+                if [ "${STOCK_CHARGE_MAX_UA:-0}" -lt 500000 ] 2>/dev/null && [ "${_cv:-0}" -ge 500000 ] 2>/dev/null; then
+                    STOCK_CHARGE_MAX_UA="$_cv"
+                fi
+                break
+            fi
+        done
+    fi
 
     CUR_DIV=1000
     if [ "$IS_MIATOLL" = "1" ]; then
@@ -473,7 +499,16 @@ load_hw_caps() {
     [ -n "$CPU_BIG_LABEL" ] || CPU_BIG_LABEL="BIG Cluster"
     [ -n "$GPU_LABEL" ] || GPU_LABEL="GPU"
     [ -n "$CHG_SW_LABEL" ] || CHG_SW_LABEL="none"
-    [ -n "$HOME_LAUNCHER" ] || HOME_LAUNCHER="com.android.launcher3"
+    if [ -z "$CUR_LIMIT_MODE" ]; then
+        case "$CUR_MAX_PATH" in
+            */qcom-battery/restrict_cur) CUR_LIMIT_MODE="qcom_restrict" ;;
+            ?*) CUR_LIMIT_MODE="sysfs_fcc" ;;
+            *) CUR_LIMIT_MODE="none" ;;
+        esac
+    fi
+    if [ "$HOME_LAUNCHER" = "com.android.settings" ] || [ "$HOME_LAUNCHER" = "android" ]; then
+        HOME_LAUNCHER=""
+    fi
     [ -n "$GAME_MODE_SUPPORTED" ] || { ([ "${SDK_INT:-0}" -eq 0 ] || [ "${SDK_INT:-0}" -ge 31 ]) && GAME_MODE_SUPPORTED=1 || GAME_MODE_SUPPORTED=0; }
     [ -n "$GAME_DOWNSCALE_SUPPORTED" ] || { ([ "${SDK_INT:-0}" -eq 0 ] || [ "${SDK_INT:-0}" -ge 33 ]) && GAME_DOWNSCALE_SUPPORTED=1 || GAME_DOWNSCALE_SUPPORTED=0; }
     [ -n "$SOFT_HIB_NATIVE" ] || { ([ "${SDK_INT:-0}" -eq 0 ] || [ "${SDK_INT:-0}" -ge 35 ]) && SOFT_HIB_NATIVE=1 || SOFT_HIB_NATIVE=0; }
@@ -547,8 +582,17 @@ read_signed_ma_sh() {
 }
 
 snapshot_stock_charge_cur() {
-    if [ ! -f "$STOCK_CHG_CUR" ] && [ "$CUR_LIMIT_SUPPORTED" = "1" ] && [ -n "$CUR_MAX_PATH" ] && [ -r "$CUR_MAX_PATH" ]; then
-        _sv="$(read_num "$CUR_MAX_PATH" 0)"
+    if [ ! -f "$STOCK_CHG_CUR" ] && [ "$CUR_LIMIT_SUPPORTED" = "1" ]; then
+        _sv=0
+        if [ "${CUR_LIMIT_MODE:-}" = "qcom_restrict" ]; then
+            _sv="${STOCK_CHARGE_MAX_UA:-0}"
+            for _scp in /sys/class/power_supply/battery/constant_charge_current_max /sys/class/power_supply/main/constant_charge_current_max; do
+                [ "${_sv:-0}" -ge 500000 ] 2>/dev/null && break
+                _sv="$(read_num "$_scp" 0)"
+            done
+        elif [ -n "$CUR_MAX_PATH" ] && [ -r "$CUR_MAX_PATH" ]; then
+            _sv="$(read_num "$CUR_MAX_PATH" 0)"
+        fi
         case "$_sv" in
             ''|*[!0-9]*) _sv=0 ;;
         esac
@@ -574,8 +618,12 @@ get_stock_charge_cur() {
 }
 
 restore_stock_charge_cur() {
+    if [ "${CUR_LIMIT_MODE:-}" = "qcom_restrict" ]; then
+        [ -n "$CUR_EN_PATH" ] && is_sysfs_writable "$CUR_EN_PATH" && echo 0 > "$CUR_EN_PATH" 2>/dev/null
+        return 0
+    fi
     _sv="$(get_stock_charge_cur)"
-    if [ "${_sv:-0}" -ge 500000 ] 2>/dev/null && [ -n "$CUR_MAX_PATH" ] && [ -w "$CUR_MAX_PATH" ]; then
+    if [ "${_sv:-0}" -ge 500000 ] 2>/dev/null && [ -n "$CUR_MAX_PATH" ] && is_sysfs_writable "$CUR_MAX_PATH"; then
         echo "$_sv" > "$CUR_MAX_PATH" 2>/dev/null
     fi
 }
@@ -636,14 +684,8 @@ overlays_registered() {
 
 apply_scroll_overlay() {
     mode="$1"
-    if ! overlays_registered; then
-        echo "true"
-        return 0
-    fi
-    cmd overlay disable com.flow.engine.overlay.scroll.long_glide >/dev/null 2>&1
-    cmd overlay disable com.flow.engine.overlay.scroll.smooth >/dev/null 2>&1
-    cmd overlay disable com.flow.engine.overlay.scroll.silky >/dev/null 2>&1
-    cmd overlay disable com.flow.engine.overlay.scroll.snappy >/dev/null 2>&1
+    _ov_list="$(cmd overlay list android 2>/dev/null)"
+    printf '%s' "$_ov_list" | grep -q "com.flow.engine.overlay.scroll.long_glide" || { echo "true"; return 0; }
     pkg=""
     case "$mode" in
         long_glide) pkg="com.flow.engine.overlay.scroll.long_glide" ;;
@@ -651,24 +693,54 @@ apply_scroll_overlay() {
         silky)      pkg="com.flow.engine.overlay.scroll.silky" ;;
         snappy)     pkg="com.flow.engine.overlay.scroll.snappy" ;;
     esac
-    if [ -n "$pkg" ]; then
-        cmd overlay enable "$pkg" >/dev/null 2>&1
-        cmd overlay set-priority "$pkg" highest >/dev/null 2>&1
+    _cur_en="$(printf '%s\n' "$_ov_list" | awk '/com\.flow\.engine\.overlay\.scroll\./ && /\[x\]/{gsub(/^.*\] /, ""); print}')"
+    if [ -z "$pkg" ] && [ -z "$_cur_en" ]; then
+        echo "false"
+        return 0
+    fi
+    if [ -n "$pkg" ] && [ "$_cur_en" = "$pkg" ]; then
+        echo "false"
+        return 0
+    fi
+    if [ -n "$pkg" ] && cmd overlay dump "$pkg" 2>/dev/null | grep -q "com.flow.engine.category.scroll"; then
+        cmd overlay enable-exclusive --category "$pkg" >/dev/null 2>&1
+    else
+        for _op in \
+            com.flow.engine.overlay.scroll.long_glide \
+            com.flow.engine.overlay.scroll.smooth \
+            com.flow.engine.overlay.scroll.silky \
+            com.flow.engine.overlay.scroll.snappy
+        do
+            [ "$_op" = "$pkg" ] && continue
+            case "$_cur_en" in
+                *"$_op"*) cmd overlay disable "$_op" >/dev/null 2>&1 ;;
+            esac
+        done
+        if [ -n "$pkg" ]; then
+            cmd overlay enable "$pkg" >/dev/null 2>&1
+            cmd overlay set-priority "$pkg" highest >/dev/null 2>&1
+        fi
     fi
     echo "false"
 }
 
 apply_touch_overlay() {
     mode="$1"
-    if ! cmd overlay list android 2>/dev/null | grep -q "com.flow.engine.overlay.touch.responsive"; then
-        echo "true"
-        return 0
-    fi
+    _ov_list="$(cmd overlay list android 2>/dev/null)"
+    _tline="$(printf '%s\n' "$_ov_list" | grep "com.flow.engine.overlay.touch.responsive" | head -n 1)"
+    [ -n "$_tline" ] || { echo "true"; return 0; }
     if [ "$mode" = "responsive" ]; then
-        cmd overlay enable com.flow.engine.overlay.touch.responsive >/dev/null 2>&1
-        cmd overlay set-priority com.flow.engine.overlay.touch.responsive highest >/dev/null 2>&1
+        case "$_tline" in
+            *"[x]"*) ;;
+            *)
+                cmd overlay enable com.flow.engine.overlay.touch.responsive >/dev/null 2>&1
+                cmd overlay set-priority com.flow.engine.overlay.touch.responsive highest >/dev/null 2>&1
+                ;;
+        esac
     else
-        cmd overlay disable com.flow.engine.overlay.touch.responsive >/dev/null 2>&1
+        case "$_tline" in
+            *"[x]"*) cmd overlay disable com.flow.engine.overlay.touch.responsive >/dev/null 2>&1 ;;
+        esac
     fi
     echo "false"
 }
@@ -742,13 +814,16 @@ apply_rom_key() {
             snapshot_stock_charge_cur
             if [ "$v" = "0" ]; then
                 restore_stock_charge_cur
-            elif [ "$CUR_LIMIT_SUPPORTED" = "1" ] && [ -n "$CUR_MAX_PATH" ] && [ -w "$CUR_MAX_PATH" ]; then
+            elif [ "$CUR_LIMIT_SUPPORTED" = "1" ] && [ -n "$CUR_MAX_PATH" ] && is_sysfs_writable "$CUR_MAX_PATH"; then
                 _stock_ua="$(get_stock_charge_cur)"
                 _target_ua=$((v * 1000))
                 if [ "${_stock_ua:-0}" -ge 500000 ] 2>/dev/null && [ "$_target_ua" -gt "$_stock_ua" ] 2>/dev/null; then
                     _target_ua="$_stock_ua"
                 fi
                 echo "$_target_ua" > "$CUR_MAX_PATH" 2>/dev/null
+                if [ "${CUR_LIMIT_MODE:-}" = "qcom_restrict" ] && [ -n "$CUR_EN_PATH" ] && is_sysfs_writable "$CUR_EN_PATH"; then
+                    echo 1 > "$CUR_EN_PATH" 2>/dev/null
+                fi
             fi
             ;;
         mobile_data_always_on)
@@ -776,14 +851,12 @@ apply_rom_key() {
             settings put global cached_apps_freezer "$s" >/dev/null 2>&1
             ;;
         scroll_mode)
-            mkdir -p "$RUN_DIR" 2>/dev/null
-            touch "$PENDING_OV"
-            pending="false"
+            rm -f "$PENDING_OV" 2>/dev/null
+            pending="$(apply_scroll_overlay "$v")"
             ;;
         touch_slop_mode)
-            mkdir -p "$RUN_DIR" 2>/dev/null
-            touch "$PENDING_OV"
-            pending="false"
+            rm -f "$PENDING_OV" 2>/dev/null
+            pending="$(apply_touch_overlay "$v")"
             ;;
     esac
     echo "$pending"
@@ -1132,7 +1205,7 @@ cmd_status() {
     cat <<EOF
 {
   "ok": true,
-  "version": "v2.5.2",
+  "version": "v2.5.3",
   "daemon_pid": $dpid,
   "device": "$(json_esc "$DEVICE_NAME")",
   "sdk_int": ${SDK_INT:-0},
@@ -1709,6 +1782,9 @@ cmd_set_conf() {
     if [ "$key" = "temp_warn_enabled" ] && [ "$val" = "0" ]; then
         cmd_notify_temp_warn clear >/dev/null 2>&1
     fi
+    if [ "$key" = "charge_temp_limit_enabled" ] && [ "$val" = "0" ]; then
+        cmd_notify_charge_alert clear_thermal_guard >/dev/null 2>&1
+    fi
     if [ "$key" = "firewall_enabled" ]; then
         _apply_out="$(cmd_firewall_apply 2>/dev/null)"
         if [ $? -ne 0 ]; then
@@ -1839,10 +1915,11 @@ cmd_list_apps() {
     ensure_runtime_files
     {
         awk 'NF>0 && !/^#/ {print "GAME:" $1}' "$GLIST"
+        [ -r "$GAME_PKGS_FILE" ] && awk 'NF>0 {print "ISGAME:" $1}' "$GAME_PKGS_FILE"
         dumpsys game 2>/dev/null | cat
         echo "===FLOW_PM==="
         pm list packages -3 2>/dev/null | sed 's/^package://; s/\r$//' | sort
-    } | awk '
+    } | awk -v ds_sup="${GAME_DOWNSCALE_SUPPORTED:-1}" '
         function jesc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\r/, "", s); return s }
         BEGIN { phase = 0; cur_pkg = ""; n = 0 }
         $0 == "===FLOW_PM===" { phase = 1; next }
@@ -1856,13 +1933,26 @@ cmd_list_apps() {
             }
             next
         }
+        phase == 0 && /^ISGAME:/ {
+            p = substr($0, 8)
+            gsub(/\r/, "", p)
+            if (p != "") ig[p] = 1
+            next
+        }
         phase == 0 && /\[Name:[^ ]+ .*Scaling:[0-9.]+/ {
             line = $0
             sub(/.*\[Name:/, "", line)
             p = line; sub(/ .*/, "", p)
             sub(/.*Scaling:/, "", line)
             sub(/[,}\]].*/, "", line)
-            if (p != "" && line != "") ds[p] = line
+            if (p != "" && line != "") { ds[p] = line; ig[p] = 1 }
+            next
+        }
+        phase == 0 && /\[Name:[^ ]+/ {
+            line = $0
+            sub(/.*\[Name:/, "", line)
+            p = line; sub(/[ ,}\]].*/, "", p)
+            if (p != "") ig[p] = 1
             next
         }
         phase == 1 && NF > 0 {
@@ -1875,10 +1965,12 @@ cmd_list_apps() {
             for (i = 1; i <= n; i++) {
                 p = pkgs[i]
                 in_g = (p in g) ? "true" : "false"
+                is_g = (p in ig) ? "true" : "false"
+                ds_ok = (ds_sup == "1" && (p in ig)) ? "true" : "false"
                 pval = (p in pr) ? pr[p] : "default"
                 dval = (p in ds) ? ds[p] : "1.0"
                 if (i > 1) printf ","
-                printf "{\"pkg\":\"%s\",\"in_game\":%s,\"profile\":\"%s\",\"downscale\":\"%s\"}", jesc(p), in_g, jesc(pval), jesc(dval)
+                printf "{\"pkg\":\"%s\",\"in_game\":%s,\"is_game\":%s,\"downscale_ok\":%s,\"profile\":\"%s\",\"downscale\":\"%s\"}", jesc(p), in_g, is_g, ds_ok, jesc(pval), jesc(dval)
             }
             printf "]}"
         }
@@ -1944,18 +2036,45 @@ cmd_game_downscale() {
     printf '%s' "$pkg" | grep -qE '^[a-zA-Z0-9._]+$' || { echo '{"ok":false,"err":"invalid_pkg"}'; return 1; }
     case "$scale" in
         1.0|disable)
-            cmd game set --downscale disable "$pkg" >/dev/null 2>&1 || cmd game set --mode performance --downscale disable "$pkg" >/dev/null 2>&1 || true
-            cmd game reset "$pkg" >/dev/null 2>&1 || { echo '{"ok":false,"err":"game_cmd_failed"}'; return 1; }
+            _gd_out="$(cmd game set --downscale disable "$pkg" 2>&1)"
+            if [ $? -ne 0 ]; then
+                case "$(printf '%s' "$_gd_out" | tr 'A-Z' 'a-z')" in
+                    *"not of game type"*|*"is not a game"*) echo '{"ok":false,"err":"not_a_game"}'; return 1 ;;
+                esac
+                _gd_out="$(cmd game set --mode performance --downscale disable "$pkg" 2>&1 || true)"
+            fi
+            _gd_rst="$(cmd game reset "$pkg" 2>&1)" || {
+                case "$(printf '%s\n%s' "$_gd_out" "$_gd_rst" | tr 'A-Z' 'a-z')" in
+                    *"not of game type"*|*"is not a game"*) echo '{"ok":false,"err":"not_a_game"}' ;;
+                    *) echo '{"ok":false,"err":"game_cmd_failed"}' ;;
+                esac
+                return 1
+            }
             ;;
         0.9|0.85|0.8|0.75|0.7|0.65)
+            _gd_ok=0
+            _gd_out=""
             if [ "${SDK_INT:-0}" -eq 33 ]; then
-                cmd game set --mode performance --downscale "$scale" "$pkg" >/dev/null 2>&1 &&
-                    cmd game mode performance "$pkg" >/dev/null 2>&1 || { echo '{"ok":false,"err":"game_cmd_failed"}'; return 1; }
+                _gd_out="$(cmd game set --mode performance --downscale "$scale" "$pkg" 2>&1)" &&
+                    cmd game mode performance "$pkg" >/dev/null 2>&1 && _gd_ok=1
             else
-                if ! (cmd game set --downscale "$scale" "$pkg" >/dev/null 2>&1 && cmd game mode custom "$pkg" >/dev/null 2>&1); then
-                    cmd game set --mode performance --downscale "$scale" "$pkg" >/dev/null 2>&1 &&
-                        cmd game mode performance "$pkg" >/dev/null 2>&1 || { echo '{"ok":false,"err":"game_cmd_failed"}'; return 1; }
+                _gd_out="$(cmd game set --downscale "$scale" "$pkg" 2>&1)"
+                if [ $? -eq 0 ] && cmd game mode custom "$pkg" >/dev/null 2>&1; then
+                    _gd_ok=1
+                else
+                    case "$(printf '%s' "$_gd_out" | tr 'A-Z' 'a-z')" in
+                        *"not of game type"*|*"is not a game"*) echo '{"ok":false,"err":"not_a_game"}'; return 1 ;;
+                    esac
+                    _gd_out="$(cmd game set --mode performance --downscale "$scale" "$pkg" 2>&1)" &&
+                        cmd game mode performance "$pkg" >/dev/null 2>&1 && _gd_ok=1
                 fi
+            fi
+            if [ "$_gd_ok" != "1" ]; then
+                case "$(printf '%s' "$_gd_out" | tr 'A-Z' 'a-z')" in
+                    *"not of game type"*|*"is not a game"*) echo '{"ok":false,"err":"not_a_game"}' ;;
+                    *) echo '{"ok":false,"err":"game_cmd_failed"}' ;;
+                esac
+                return 1
             fi
             ;;
         *)
@@ -2507,11 +2626,18 @@ cmd_game_state() {
     ensure_runtime_files
     {
         awk 'NF>0 && !/^#/ {print "GAME:" $1}' "$GLIST"
+        if [ -r "$GAME_PKGS_FILE" ]; then
+            awk 'NF>0 {print "ISGAME:" $1}' "$GAME_PKGS_FILE"
+        else
+            awk 'NF>0 && !/^#/ {p=$1; sub(/:.*/, "", p); if (p ~ /\./) print p}' "$GLIST" | while IFS= read -r _gp; do
+                cmd game list-modes "$_gp" </dev/null >/dev/null 2>&1 && printf 'ISGAME:%s\n' "$_gp"
+            done
+        fi
         echo "===FLOW_DS==="
         dumpsys game 2>/dev/null | cat
-    } | awk '
+    } | awk -v ds_sup="${GAME_DOWNSCALE_SUPPORTED:-1}" '
         function jesc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\r/, "", s); return s }
-        BEGIN { phase = 0; gc = 0; pc = 0; dc = 0 }
+        BEGIN { phase = 0; gc = 0; pc = 0; dc = 0; ic = 0 }
         $0 == "===FLOW_DS===" { phase = 1; next }
         phase == 0 && /^GAME:/ {
             split(substr($0, 6), gp, ":")
@@ -2524,6 +2650,15 @@ cmd_game_state() {
             }
             next
         }
+        phase == 0 && /^ISGAME:/ {
+            p = substr($0, 8)
+            gsub(/\r/, "", p)
+            if (p != "" && !(p in ig)) {
+                ig[p] = 1
+                ic++; ig_arr[ic] = p
+            }
+            next
+        }
         phase == 1 && /\[Name:[^ ]+ .*Scaling:[0-9.]+/ {
             line = $0
             sub(/.*\[Name:/, "", line)
@@ -2532,14 +2667,27 @@ cmd_game_state() {
             sub(/[,}\]].*/, "", line)
             if (p != "" && line != "") {
                 dc++; dp[dc] = p; dv[dc] = line
+                if (!(p in ig)) { ig[p] = 1; ic++; ig_arr[ic] = p }
             }
             next
         }
+        phase == 1 && /\[Name:[^ ]+/ {
+            line = $0
+            sub(/.*\[Name:/, "", line)
+            p = line; sub(/[ ,}\]].*/, "", p)
+            if (p != "" && !(p in ig)) { ig[p] = 1; ic++; ig_arr[ic] = p }
+            next
+        }
         END {
-            printf "{\"ok\":true,\"games\":["
+            printf "{\"ok\":true,\"downscale_supported\":%s,\"games\":[", (ds_sup == "1" ? "true" : "false")
             for (i = 1; i <= gc; i++) {
                 if (i > 1) printf ","
                 printf "\"%s\"", jesc(games[i])
+            }
+            printf "],\"game_pkgs\":["
+            for (i = 1; i <= ic; i++) {
+                if (i > 1) printf ","
+                printf "\"%s\"", jesc(ig_arr[i])
             }
             printf "],\"profiles\":{"
             for (i = 1; i <= pc; i++) {
@@ -2616,6 +2764,33 @@ cmd_apply_overlays() {
     echo '{"ok":true}'
 }
 
+sync_rom_tweaks_from_android() {
+    ensure_runtime_files
+    _ab="$(settings get global disable_window_blurs 2>/dev/null | tr -d '\r\n ')"
+    case "$_ab" in
+        0|1)
+            [ "$(get_conf disable_blurs 0)" != "$_ab" ] && put_conf disable_blurs "$_ab" >/dev/null
+            if [ "$_ab" = "0" ] && [ "$(getprop persist.sys.sf.disable_blurs 2>/dev/null | tr -d '\r\n ')" = "1" ]; then
+                if command -v resetprop >/dev/null 2>&1; then
+                    resetprop persist.sys.sf.disable_blurs 0 >/dev/null 2>&1 || true
+                else
+                    setprop persist.sys.sf.disable_blurs 0 >/dev/null 2>&1 || true
+                fi
+            fi
+            ;;
+    esac
+    _aa="$(settings get global window_animation_scale 2>/dev/null | tr -d '\r\n ')"
+    if [ -n "$_aa" ] && _na="$(norm_anim_scale "$_aa" 2>/dev/null)"; then
+        [ "$(get_conf anim_scale 1.0)" != "$_na" ] && put_conf anim_scale "$_na" >/dev/null
+    fi
+    _am="$(settings get global mobile_data_always_on 2>/dev/null | tr -d '\r\n ')"
+    case "$_am" in
+        0|1)
+            [ "$(get_conf mobile_data_always_on 1)" != "$_am" ] && put_conf mobile_data_always_on "$_am" >/dev/null
+            ;;
+    esac
+}
+
 cmd_apply_boot() {
     ensure_runtime_files
     rm -f "$ROOT_MGR_CACHE" 2>/dev/null
@@ -2629,19 +2804,12 @@ cmd_apply_boot() {
     case "$cur_lim" in
         ''|*[!0-9]*) cur_lim=0 ;;
     esac
-    if [ "${cur_lim:-0}" -gt 0 ] 2>/dev/null && [ "$CUR_LIMIT_SUPPORTED" = "1" ] && [ -n "$CUR_MAX_PATH" ] && [ -w "$CUR_MAX_PATH" ]; then
-        _stock_ua="$(get_stock_charge_cur)"
-        _target_ua=$((cur_lim * 1000))
-        if [ "${_stock_ua:-0}" -ge 500000 ] 2>/dev/null && [ "$_target_ua" -gt "$_stock_ua" ] 2>/dev/null; then
-            _target_ua="$_stock_ua"
-        fi
-        echo "$_target_ua" > "$CUR_MAX_PATH" 2>/dev/null
+    if [ "${cur_lim:-0}" -gt 0 ] 2>/dev/null; then
+        apply_rom_key charge_current_limit_ma "$cur_lim" >/dev/null
     fi
 
-    # ROM Hygiene tweaks
-    apply_rom_key mobile_data_always_on "$(get_conf mobile_data_always_on 0)" >/dev/null
-    apply_rom_key anim_scale "$(get_conf anim_scale 1.0)" >/dev/null
-    apply_rom_key disable_blurs "$(get_conf disable_blurs 1)" >/dev/null
+    # Synchronize live Android ROM settings instead of overwriting user preferences
+    sync_rom_tweaks_from_android
     apply_rom_key auto_restrict_bg "$(get_conf auto_restrict_bg 1)" >/dev/null
     apply_rom_key app_freezer "$(get_conf app_freezer 1)" >/dev/null
     cmd_apply_overlays boot >/dev/null
@@ -2785,6 +2953,14 @@ resolve_notif_click_target() {
 }
 
 post_ongoing_notif() {
+    if send_companion_alert bypass "$1" "$2" "power:pwr-charge"; then
+        if stage_notify_dex && cmd notification list 2>/dev/null | grep -q "com\.android\.shell|.*|flow_bypass|"; then
+            cmd notification list 2>/dev/null | grep "com\.android\.shell|.*|flow_bypass|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
+                [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_bypass' '$(sh_sq "$_id")'" >/dev/null 2>&1
+            done
+        fi
+        return 0
+    fi
     resolve_notif_click_target
     _cpkg="${CLICK_PKG:--}"
     _ccls="${CLICK_CLS:--}"
@@ -2799,6 +2975,14 @@ post_ongoing_notif() {
 }
 
 post_saver_notif() {
+    if send_companion_alert saver "$1" "$2" "power:pwr-live"; then
+        if stage_notify_dex && cmd notification list 2>/dev/null | grep -q "com\.android\.shell|.*|flow_saver|"; then
+            cmd notification list 2>/dev/null | grep "com\.android\.shell|.*|flow_saver|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
+                [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_saver' '$(sh_sq "$_id")'" >/dev/null 2>&1
+            done
+        fi
+        return 0
+    fi
     resolve_notif_click_target
     _cpkg="${CLICK_PKG:--}"
     _ccls="${CLICK_CLS:--}"
@@ -2813,7 +2997,8 @@ post_saver_notif() {
 }
 
 clear_bypass_ui() {
-    if stage_notify_dex; then
+    send_companion_alert clear_bypass "" "" "" >/dev/null 2>&1 || true
+    if stage_notify_dex && cmd notification list 2>/dev/null | grep -q "|flow_bypass|"; then
         su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear" >/dev/null 2>&1
         cmd notification list 2>/dev/null | grep "|flow_bypass|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
             [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_bypass' '$(sh_sq "$_id")'" >/dev/null 2>&1
@@ -2822,7 +3007,8 @@ clear_bypass_ui() {
 }
 
 clear_saver_ui() {
-    if stage_notify_dex; then
+    send_companion_alert clear_saver "" "" "" >/dev/null 2>&1 || true
+    if stage_notify_dex && cmd notification list 2>/dev/null | grep -q "|flow_saver|"; then
         su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_saver" >/dev/null 2>&1
         cmd notification list 2>/dev/null | grep "|flow_saver|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
             [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_saver' '$(sh_sq "$_id")'" >/dev/null 2>&1
@@ -2855,45 +3041,59 @@ send_companion_alert() {
 cmd_notify_saver() {
     action="${1:-clear}"
     if [ "$action" = "ensure" ]; then
-        if cmd notification list 2>/dev/null | grep -q "|flow_saver|"; then
+        if pm path com.flow.monitor.ui >/dev/null 2>&1; then
+            if cmd notification list 2>/dev/null | grep -q "com\.flow\.monitor\.ui|.*|flow_saver|"; then
+                echo '{"ok":true,"present":true}'
+                return 0
+            fi
+        elif cmd notification list 2>/dev/null | grep -q "|flow_saver|"; then
             echo '{"ok":true,"present":true}'
             return 0
         fi
         action="${2:-daily}"
         soc="${3:-0}"
-        ma="${4:-0}"
     else
         soc="${2:-0}"
-        ma="${3:-0}"
     fi
 
     case "$soc" in ''|*[!0-9]*) soc=0 ;; esac
-    case "$ma" in ''|*[!-0-9]*|-) ma=0 ;; esac
-
-    resolve_notif_click_target
-    _tap=""
-    [ -n "$CLICK_PKG" ] && _tap=" Tap to open ${CLICK_LABEL}."
+    _lang="$(get_conf ui_lang en)"
 
     case "$action" in
         clear|off)
             clear_saver_ui
             echo '{"ok":true,"cleared":true}'
             ;;
-        daily)
-            _title="Battery Saver Active (Daily)"
-            _body="Battery ${soc}% (${ma} mA) - Efficiency clocks & background power guard active.${_tap}"
+        daily|on)
+            if [ "$_lang" = "id" ]; then
+                _title="Penghemat Baterai Aktif (Harian)"
+                _body="Baterai ${soc}% — Batas daya efisien dan penjagaan aplikasi latar aktif."
+            else
+                _title="Battery Saver Active (Daily)"
+                _body="Battery ${soc}% — Efficiency limits and background power protection active."
+            fi
             post_saver_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"daily"}'
             ;;
         extreme)
-            _title="Battery Saver Active (Extreme)"
-            _body="Battery ${soc}% (${ma} mA) - Maximum endurance clocks & power limits active.${_tap}"
+            if [ "$_lang" = "id" ]; then
+                _title="Penghemat Baterai Aktif (Ekstrem)"
+                _body="Baterai ${soc}% — Batas daya dan penghematan maksimal sedang aktif."
+            else
+                _title="Battery Saver Active (Extreme)"
+                _body="Battery ${soc}% — Maximum endurance power limits active."
+            fi
             post_saver_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"extreme"}'
             ;;
         sleep)
-            _title="Auto-Sleep Guard Active"
-            _body="Battery ${soc}% (${ma} mA) - Overnight idle drain guard is active.${_tap}"
+            if [ "$_lang" = "id" ]; then
+                _title="Mode Tidur Otomatis Aktif"
+                _body="Baterai ${soc}% — Penjagaan konsumsi daya semalaman sedang aktif."
+            else
+                _title="Auto-Sleep Guard Active"
+                _body="Battery ${soc}% — Overnight standby drain protection is active."
+            fi
             post_saver_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"sleep"}'
             ;;
@@ -2907,47 +3107,61 @@ cmd_notify_saver() {
 cmd_notify_bypass() {
     action="${1:-clear}"
     if [ "$action" = "ensure" ]; then
-        if cmd notification list 2>/dev/null | grep -q "|flow_bypass|"; then
+        if pm path com.flow.monitor.ui >/dev/null 2>&1; then
+            if cmd notification list 2>/dev/null | grep -q "com\.flow\.monitor\.ui|.*|flow_bypass|"; then
+                echo '{"ok":true,"present":true}'
+                return 0
+            fi
+        elif cmd notification list 2>/dev/null | grep -q "|flow_bypass|"; then
             echo '{"ok":true,"present":true}'
             return 0
         fi
         action="${2:-active}"
         soc="${3:-0}"
-        ma="${4:-0}"
     else
         soc="${2:-0}"
-        ma="${3:-0}"
     fi
 
     case "$soc" in ''|*[!0-9]*) soc=0 ;; esac
-    case "$ma" in ''|*[!-0-9]*|-) ma=0 ;; esac
-
-    resolve_notif_click_target
-    _tap=""
-    [ -n "$CLICK_PKG" ] && _tap=" Tap to open ${CLICK_LABEL}."
+    _lang="$(get_conf ui_lang en)"
 
     case "$action" in
         clear|off|armed)
             clear_bypass_ui
             echo '{"ok":true,"cleared":true}'
             ;;
-        active)
-            _title="Bypass Charging Active"
-            _body="Battery ${soc}% (${ma} mA) - USB is powering your phone directly; charging is paused.${_tap}"
+        active|manual)
+            if [ "$_lang" = "id" ]; then
+                _title="Bypass Charging Aktif"
+                _body="Baterai ${soc}% — Daya USB mengalir langsung ke sistem tanpa mengisi baterai."
+            else
+                _title="Bypass Charging Active"
+                _body="Battery ${soc}% — USB power flows directly to the system with battery charging paused."
+            fi
             post_ongoing_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"active"}'
             ;;
         game)
-            _title="Game Bypass Charging Active"
-            _body="Battery ${soc}% (${ma} mA) - Auto-Bypass is active while gaming on USB power.${_tap}"
+            if [ "$_lang" = "id" ]; then
+                _title="Game Bypass Charging Aktif"
+                _body="Baterai ${soc}% — Bypass otomatis aktif saat bermain game dengan daya USB."
+            else
+                _title="Game Bypass Charging Active"
+                _body="Battery ${soc}% — Automatic bypass is active while gaming on USB power."
+            fi
             post_ongoing_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"game"}'
             ;;
         limit)
             _stop="$(get_conf charge_limit_stop 80)"
             _res="$(get_conf charge_limit_resume 70)"
-            _title="Charge Limit Active (${_stop}%)"
-            _body="Battery ${soc}% (${ma} mA) - Charging paused at ${_stop}% limit (resumes at ${_res}%).${_tap}"
+            if [ "$_lang" = "id" ]; then
+                _title="Batas Pengisian Aktif (${_stop}%)"
+                _body="Baterai ${soc}% — Pengisian dijeda pada batas ${_stop}% (isi ulang di ${_res}%)."
+            else
+                _title="Charge Limit Active (${_stop}%)"
+                _body="Battery ${soc}% — Charging paused at ${_stop}% limit (resumes at ${_res}%)."
+            fi
             post_ongoing_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"limit"}'
             ;;
@@ -2980,6 +3194,7 @@ cmd_notify_temp_warn() {
     bt="${2:-0}"
     ct="${3:-0}"
     lim="${4:-43}"
+    _lang="$(get_conf ui_lang en)"
     if [ "$action" = "clear" ] || [ "$action" = "off" ]; then
         send_companion_alert clear_warn "" "" "" >/dev/null 2>&1 || true
         if stage_notify_dex; then
@@ -2995,8 +3210,13 @@ cmd_notify_temp_warn() {
         resolve_notif_click_target
         _cpkg="${CLICK_PKG:--}"
         _ccls="${CLICK_CLS:--}"
-        _title="Battery Overheat Alert (${bt}°C)"
-        _body="Battery reached ${bt}°C (CPU ${ct}°C), exceeding ${lim}°C threshold. Consider reducing load or cooling device."
+        if [ "$_lang" = "id" ]; then
+            _title="Peringatan Suhu Baterai (${bt}°C)"
+            _body="Suhu baterai mencapai ${bt}°C (CPU ${ct}°C), melebihi batas ${lim}°C. Kurangi beban atau istirahatkan perangkat sejenak."
+        else
+            _title="Battery Temperature Warning (${bt}°C)"
+            _body="Battery reached ${bt}°C (CPU ${ct}°C), above the ${lim}°C alert threshold. Reduce load or let the device cool down."
+        fi
         if send_companion_alert temp_warn "$_title" "$_body" "power:pwr-charge"; then
             echo '{"ok":true,"warned":true,"via":"companion"}'
             return 0
@@ -3051,11 +3271,21 @@ cmd_notify_charge_alert() {
             echo '{"ok":true,"cleared":"limit"}'
             return 0
             ;;
+        clear_thermal_guard)
+            send_companion_alert clear_thermal_guard "" "" "" >/dev/null 2>&1 || true
+            if stage_notify_dex; then
+                cmd notification list 2>/dev/null | grep "|flow_thermal_guard|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
+                    [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_thermal_guard' '$(sh_sq "$_id")'" >/dev/null 2>&1
+                done
+            fi
+            echo '{"ok":true,"cleared":"thermal_guard"}'
+            return 0
+            ;;
         clear_all)
             send_companion_alert clear_all "" "" "" >/dev/null 2>&1 || true
             if stage_notify_dex; then
                 su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_charge_alerts" >/dev/null 2>&1
-                cmd notification list 2>/dev/null | grep -E '\|(flow_charge_full|flow_charge_limit)\|' | while IFS='|' read -r _u _pkg _id _tag _uid; do
+                cmd notification list 2>/dev/null | grep -E '\|(flow_charge_full|flow_charge_limit|flow_thermal_guard)\|' | while IFS='|' read -r _u _pkg _id _tag _uid; do
                     [ -n "$_pkg" ] && [ -n "$_id" ] && [ -n "$_tag" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' '$(sh_sq "$_tag")' '$(sh_sq "$_id")'" >/dev/null 2>&1
                 done
             fi
@@ -3067,11 +3297,11 @@ cmd_notify_charge_alert() {
             _cpkg="${CLICK_PKG:--}"
             _ccls="${CLICK_CLS:--}"
             if [ "$_lang" = "id" ]; then
-                _title="Baterai Penuh ${soc}% (${ma} mA)"
-                _body="Pengisian baterai sudah penuh ${soc}% dengan arus saat ini ${ma} mA. Charger aman dicabut."
+                _title="Baterai Penuh (${soc}%)"
+                _body="Pengisian baterai telah mencapai ${soc}%. Pengisi daya sudah dapat dilepas."
             else
-                _title="Battery Full ${soc}% (${ma} mA)"
-                _body="Battery reached ${soc}% with current ${ma} mA. Safe to unplug charger."
+                _title="Battery Full (${soc}%)"
+                _body="Battery charging is complete (${soc}%). You may unplug the charger."
             fi
             if send_companion_alert charge_full "$_title" "$_body" "power:pwr-charge"; then
                 echo '{"ok":true,"alert":"full","via":"companion"}'
@@ -3095,10 +3325,10 @@ cmd_notify_charge_alert() {
             _ccls="${CLICK_CLS:--}"
             if [ "$_lang" = "id" ]; then
                 _title="Batas Pengisian Tercapai (${target}%)"
-                _body="Baterai mencapai batas ${target}% (saat ini ${soc}% • ${ma} mA) dan pengisian dihentikan otomatis. Aman dicabut."
+                _body="Baterai mencapai batas ${target}% (saat ini ${soc}%) dan pengisian dijeda otomatis untuk menjaga kesehatan baterai."
             else
                 _title="Charge Limit Reached (${target}%)"
-                _body="Battery reached your ${target}% limit (now ${soc}% • ${ma} mA) and charging stopped automatically. Safe to unplug."
+                _body="Battery reached the ${target}% limit (currently ${soc}%) and charging paused automatically to protect battery health."
             fi
             if send_companion_alert charge_limit "$_title" "$_body" "power:pwr-charge"; then
                 echo '{"ok":true,"alert":"limit","via":"companion"}'
@@ -3114,6 +3344,37 @@ cmd_notify_charge_alert() {
             fi
             su 2000 -c "cmd notification post -S bigtext -t '$_qt' -i @android:drawable/ic_lock_idle_charging flow_charge_limit '$_qb'" >/dev/null 2>&1
             echo '{"ok":true,"alert":"limit","via":"cmd"}'
+            return 0
+            ;;
+        thermal_guard)
+            resolve_notif_click_target
+            _cpkg="${CLICK_PKG:--}"
+            _ccls="${CLICK_CLS:--}"
+            _tg_bt="${2:-42.0}"
+            _tg_lim="${3:-$(get_conf charge_temp_limit_c 42)}"
+            _tg_cap="${4:-0}"
+            case "$_tg_cap" in ''|*[!0-9]*) _tg_cap=0 ;; esac
+            if [ "$_lang" = "id" ]; then
+                _title="Perlindungan Suhu Pengisian (${_tg_bt}°C)"
+                _body="Baterai ${_tg_cap}% — Pengisian dijeda pada ${_tg_bt}°C (batas ${_tg_lim}°C) dan akan dilanjutkan otomatis setelah suhu turun."
+            else
+                _title="Thermal Charge Guard (${_tg_bt}°C)"
+                _body="Battery ${_tg_cap}% — Charging paused at ${_tg_bt}°C (limit ${_tg_lim}°C) and will resume automatically after cooling down."
+            fi
+            if send_companion_alert thermal_guard "$_title" "$_body" "power:pwr-charge"; then
+                echo '{"ok":true,"alert":"thermal_guard","via":"companion"}'
+                return 0
+            fi
+            _qt="$(sh_sq "$_title")"
+            _qb="$(sh_sq "$_body")"
+            _qp="$(sh_sq "$_cpkg")"
+            _qc="$(sh_sq "$_ccls")"
+            if stage_notify_dex && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify warn '$_qt' '$_qb' '$_qp' '$_qc' 'power:pwr-charge'" >/dev/null 2>&1; then
+                echo '{"ok":true,"alert":"thermal_guard","via":"flow_notify"}'
+                return 0
+            fi
+            su 2000 -c "cmd notification post -S bigtext -t '$_qt' -i @android:drawable/stat_sys_warning flow_thermal_guard '$_qb'" >/dev/null 2>&1
+            echo '{"ok":true,"alert":"thermal_guard","via":"cmd"}'
             return 0
             ;;
     esac
@@ -3132,6 +3393,7 @@ cmd_sync_app_meta() {
     _res="$(CLASSPATH="$STAGE_DEX" "$APP_PROC" /system/bin FlowAppMeta sync "$APP_LABELS_JSON" "$APP_ICONS_DIR" 2>/dev/null)"
     if [ -n "$_res" ] && [ -s "$APP_LABELS_JSON" ]; then
         chmod 644 "$APP_LABELS_JSON" 2>/dev/null || true
+        [ -f "$GAME_PKGS_FILE" ] && chmod 644 "$GAME_PKGS_FILE" 2>/dev/null || true
         printf '%s\n' "$_res"
         return 0
     fi
@@ -3275,7 +3537,7 @@ cmd_export_config() {
     cat <<EOF > "$out.tmp"
 {
   "flow_engine_backup": true,
-  "version": "v2.5.2",
+  "version": "v2.5.3",
   "exported_at": $now_ts,
   "config": $cfg_json,
   "gamelist": $glist_json,
@@ -4464,6 +4726,7 @@ case "$1" in
     doze_whitelist)      cmd_doze_whitelist ;;
     doze_wl_toggle)      cmd_doze_wl_toggle "$2" "$3" ;;
     apply_overlays)      cmd_apply_overlays "$2" ;;
+    sync_rom_tweaks)     sync_rom_tweaks_from_android; echo '{"ok":true}' ;;
     make_thumb)          cmd_make_thumb "$2" "$3" ;;
     make_apk_icon)       cmd_make_apk_icon "$2" "$3" ;;
     install_apk)         cmd_install_apk "$2" ;;

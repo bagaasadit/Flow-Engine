@@ -86,6 +86,12 @@ else
     done
 fi
 
+if [ -e /sys/class/qcom-battery/restrict_chg ]; then
+    case "$(stat -c '%a' /sys/class/qcom-battery/restrict_chg 2>/dev/null)" in
+        *[2367]*) [ -w /sys/class/qcom-battery/restrict_chg ] && echo 0 > /sys/class/qcom-battery/restrict_chg 2>/dev/null ;;
+    esac
+fi
+
 STOCK_CHG_CUR="/dev/.flow_engine_stock_chg_ua"
 if [ -r "$STOCK_CHG_CUR" ]; then
     _stock_ua="$(cat "$STOCK_CHG_CUR" 2>/dev/null | tr -d '\r\n')"
@@ -93,11 +99,15 @@ if [ -r "$STOCK_CHG_CUR" ]; then
         ''|*[!0-9]*) _stock_ua=0 ;;
     esac
     if [ "${_stock_ua:-0}" -ge 500000 ] 2>/dev/null; then
-        if [ -n "$CUR_MAX_PATH" ] && [ -w "$CUR_MAX_PATH" ]; then
-            echo "$_stock_ua" > "$CUR_MAX_PATH" 2>/dev/null
-        else
+        if [ "${CUR_LIMIT_MODE:-}" != "qcom_restrict" ] && [ -n "$CUR_MAX_PATH" ]; then
+            case "$(stat -c '%a' "$CUR_MAX_PATH" 2>/dev/null)" in
+                *[2367]*) [ -w "$CUR_MAX_PATH" ] && echo "$_stock_ua" > "$CUR_MAX_PATH" 2>/dev/null ;;
+            esac
+        elif [ "${CUR_LIMIT_MODE:-}" != "qcom_restrict" ]; then
             for _cp in /sys/class/power_supply/battery/constant_charge_current_max /sys/class/power_supply/main/constant_charge_current_max; do
-                [ -w "$_cp" ] && echo "$_stock_ua" > "$_cp" 2>/dev/null && break
+                case "$(stat -c '%a' "$_cp" 2>/dev/null)" in
+                    *[2367]*) [ -w "$_cp" ] && echo "$_stock_ua" > "$_cp" 2>/dev/null && break ;;
+                esac
             done
         fi
     fi
@@ -180,6 +190,7 @@ fi
 
     if [ -r "$SNAP_DIR/gamelist.txt" ]; then
         awk 'NF>=1 && !/^#/ {print $1}' "$SNAP_DIR/gamelist.txt" 2>/dev/null | while IFS= read -r _gpkg; do
+            _gpkg="${_gpkg%%:*}"
             case "$_gpkg" in
                 *[!a-zA-Z0-9._]*) continue ;;
                 *.*) cmd game reset "$_gpkg" </dev/null >/dev/null 2>&1 || true ;;
@@ -187,11 +198,6 @@ fi
         done
     fi
 
-    settings put global mobile_data_always_on 1 >/dev/null 2>&1 || true
-    settings put global window_animation_scale 1.0 >/dev/null 2>&1 || true
-    settings put global transition_animation_scale 1.0 >/dev/null 2>&1 || true
-    settings put global animator_duration_scale 1.0 >/dev/null 2>&1 || true
-    settings delete global disable_window_blurs >/dev/null 2>&1 || true
     settings delete global cached_apps_freezer >/dev/null 2>&1 || true
     device_config delete activity_manager bg_current_drain_auto_restrict_abusive_apps_enabled >/dev/null 2>&1 || true
 
