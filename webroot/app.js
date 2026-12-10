@@ -19,8 +19,8 @@
   const CACHE_KEY_INIT = "fe_init_cache_v2";
   const CACHE_KEY_THEME = "fe_theme_v2";
   const THEME_COLORS = {
-    dark: { grid: "rgba(255,255,255,0.07)", ok: "#4ADE80", accent: "#FBBF24", warn: "#F87171", txt: "#8E98AA" },
-    light: { grid: "rgba(21,26,35,0.08)", ok: "#15803D", accent: "#B45309", warn: "#B91C1C", txt: "#5F6A7E" },
+    dark: { grid: "rgba(255,255,255,0.08)", ok: "#34D399", accent: "#F59E0B", warn: "#F87171", txt: "#A1A1AA" },
+    light: { grid: "rgba(9,9,11,0.08)", ok: "#059669", accent: "#D97706", warn: "#DC2626", txt: "#52525B" },
   };
   const APP_COLLATOR = (typeof Intl !== "undefined" && Intl.Collator)
     ? new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
@@ -99,7 +99,15 @@
   let currentMgDetail = null;
   let mgReqSeq = 0;
   let prevHealthSamples = -1;
-  let curTheme = "auto";
+  let curTheme = "dark";
+  let cpuPaused = false;
+  let cpuWaveSamples = new Array(24).fill(0);
+  let fwListCollapsed = false;
+  let acListCollapsed = false;
+  try {
+    fwListCollapsed = localStorage.getItem("fe_fw_col") === "1";
+    acListCollapsed = localStorage.getItem("fe_ac_col") === "1";
+  } catch (e) {}
   let liveInFlight = false;
   let refreshInFlight = false;
   let uiLangBootSynced = false;
@@ -627,16 +635,29 @@
     return "dark";
   }
 
+  function syncThemeButton(eff) {
+    const ico = $("theme-ico");
+    if (ico) {
+      ico.innerHTML = eff === "dark"
+        ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>'
+        : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+    }
+  }
+
   function applyTheme(mode) {
     curTheme = (mode === "light" || mode === "dark") ? mode : "auto";
     try { localStorage.setItem(CACHE_KEY_THEME, curTheme); } catch (e) {}
     const eff = getEffectiveTheme();
     document.body.classList.toggle("theme-light", eff === "light");
     setActiveSeg("theme-seg", "data-th", curTheme);
+    syncThemeButton(eff);
     if (HAS_NATIVE && typeof window.FlowNative.setThemeColors === "function") {
       try { window.FlowNative.setThemeColors(eff === "light"); } catch (e) {}
     }
-    requestAnimationFrame(drawChart);
+    requestAnimationFrame(() => {
+      drawChart();
+      if (lastLiveData?.perf) renderOverviewCpu(lastLiveData.perf);
+    });
   }
 
   function refreshLocalizedStateLabels(d) {
@@ -678,6 +699,7 @@
     if (lastLiveData) renderLive(lastLiveData);
     else syncOverviewAndToggles();
     if (lastBattDetails) renderBatteryDetails(lastBattDetails);
+    syncGuardCollapseButtons();
     if (gameStateCache || allAppsList.length) renderGames();
     if (hibStateCache || allAppsList.length) renderHibApps();
     if (dozeCache) renderDozeApps();
@@ -735,7 +757,7 @@
     if (scrollElId && $(scrollElId)) {
       setTimeout(() => $(scrollElId)?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
     } else {
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      window.scrollTo({ top: 0, behavior: "instant" });
     }
   }
 
@@ -881,6 +903,85 @@
     setText("sub-game", perf.game_active ? t("bento.gb_boosting", { app: nicePkgLabel(perf.game_pkg) }) : (gbOn ? t("bento.gb_ready", { prof: gbShort }) : t("bento.gb_off")));
   }
 
+  function syncCpuPauseBtn() {
+    const btn = $("btn-cpu-pause");
+    const ico = $("cpu-pause-ico");
+    if (btn) btn.title = t(cpuPaused ? "ov.cpu_resume" : "ov.cpu_pause");
+    if (ico) {
+      ico.innerHTML = cpuPaused
+        ? '<polygon points="6 4 20 12 6 20 6 4"/>'
+        : '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
+    }
+  }
+
+  function buildCpuWavePath(coords) {
+    if (!coords.length) return "";
+    let d = `M${coords[0][0].toFixed(1)},${coords[0][1].toFixed(1)}`;
+    for (let i = 1; i < coords.length; i++) {
+      const p0 = coords[i - 1], p1 = coords[i];
+      const cx = ((p0[0] + p1[0]) / 2).toFixed(1);
+      d += ` C${cx},${p0[1].toFixed(1)} ${cx},${p1[1].toFixed(1)} ${p1[0].toFixed(1)},${p1[1].toFixed(1)}`;
+    }
+    return d;
+  }
+
+  function renderOverviewCpu(perf) {
+    const p = perf || {};
+    const loadPct = Math.max(0, Math.min(100, Number(p.cpu_load_pct ?? 0)));
+    const firstEmpty = cpuWaveSamples.every((v) => v === 0);
+    if (firstEmpty && loadPct > 0) {
+      cpuWaveSamples = new Array(24).fill(loadPct);
+    } else if (!cpuPaused) {
+      cpuWaveSamples.shift();
+      cpuWaveSamples.push(loadPct);
+    }
+
+    const lastVal = cpuWaveSamples[cpuWaveSamples.length - 1];
+    setText("ov-cpu-pct", cpuPaused ? `${lastVal}% • ${t("ov.cpu_paused")}` : `${lastVal}%`);
+    const dev = lastStateData?.capabilities?.device || "";
+    const topo = p.cpu_topo || "6+2";
+    setText("ov-cpu-topo", dev ? `${dev} • ${topo}` : topo);
+    const ctemp = Number(p.cpu_temp_c || 0);
+    setText("ov-cpu-temp", ctemp > 0 ? `${ctemp.toFixed(1)}°C` : "--°C");
+
+    const svgEl = $("ov-cpu-wave-svg");
+    if (svgEl) {
+      const cs = getComputedStyle(document.body);
+      const fillTop = cs.getPropertyValue("--cpu-wave-top").trim() || "rgba(255,255,255,0.18)";
+      const fillBot = cs.getPropertyValue("--cpu-wave-bot").trim() || "rgba(255,255,255,0.02)";
+      const stroke = cs.getPropertyValue("--cpu-wave-stroke").trim() || "rgba(255,255,255,0.46)";
+      const W = 360, H = 90;
+      const coords = cpuWaveSamples.map((v, i) => [
+        (i / (cpuWaveSamples.length - 1)) * W,
+        H - 6 - (Math.min(100, Math.max(3, v)) / 100) * (H - 12),
+      ]);
+      const pathD = buildCpuWavePath(coords);
+      const areaD = `${pathD} L${W},${H} L0,${H} Z`;
+      svgEl.innerHTML =
+        `<defs><linearGradient id="ovCpuGrad" x1="0" y1="0" x2="0" y2="1">` +
+        `<stop offset="0%" stop-color="${fillTop}"/>` +
+        `<stop offset="100%" stop-color="${fillBot}"/>` +
+        `</linearGradient></defs>` +
+        `<path d="${areaD}" fill="url(#ovCpuGrad)"/>` +
+        `<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }
+
+    const coresEl = $("ov-cpu-cores");
+    if (coresEl && Array.isArray(p.cpu_cores_mhz) && p.cpu_cores_mhz.length) {
+      const bigMask = Number(p.cpu_big_mask ?? 0xC0);
+      coresEl.innerHTML = p.cpu_cores_mhz.map((mhzRaw, idx) => {
+        const mhz = Number(mhzRaw || 0);
+        const isBig = (bigMask & (1 << idx)) !== 0;
+        const isHot = mhz >= 2000;
+        const lbl = (isBig ? "B" : "C") + idx;
+        return `<div class="core-cell${isBig ? " big" : ""}${isHot ? " hot" : ""}">` +
+          `<span class="core-id">${lbl}</span>` +
+          `<span class="core-freq">${mhz > 0 ? `${mhz} MHz` : "OFF"}</span></div>`;
+      }).join("");
+    }
+    syncCpuPauseBtn();
+  }
+
   function renderLive(live) {
     if (!live || !alive) return;
     lastLiveData = live;
@@ -930,11 +1031,14 @@
     if (modePill) {
       if (perf.game_active) {
         const tStage = Number(perf.game_thermal_stage || 0);
-        modePill.textContent = tStage > 0 ? t("mode.game_boost_therm", { s: tStage }) : t("mode.game_boost");
-        modePill.className = "pill violet";
+        let txt = tStage > 0 ? t("mode.game_boost_therm", { s: tStage }) : t("mode.game_boost");
+        if (perf.game_thermal_unlock_active) txt += " • Thermal Unlock";
+        if (perf.game_net_boost_active) txt += " • Net";
+        modePill.textContent = txt;
+        modePill.className = perf.game_thermal_failsafe ? "pill warn" : "pill accent";
       } else if (perf.sleep_active) {
         modePill.textContent = t("mode.auto_sleep");
-        modePill.className = "pill violet";
+        modePill.className = "pill accent";
       } else if (perf.saver_active) {
         modePill.textContent = t(perf.saver_level === "extreme" ? "mode.extreme_saver" : "mode.daily_saver");
         modePill.className = "pill ok";
@@ -986,6 +1090,7 @@
     applyThermalChip($("val-temp-batt"), $("dot-batt"), tb, false);
     applyThermalChip($("val-temp-cpu"), $("dot-cpu"), tc, true);
     applyThermalChip($("val-temp-skin"), $("dot-skin"), ts, false);
+    renderOverviewCpu(perf);
 
     // Overview RAM & Storage cards
     const mt = Number(mem.mem_total_mb || 0);
@@ -1034,10 +1139,29 @@
       }
     }
 
-    // Cycle Stats
-    setText("cyc-sot", fmtDur(cyc.sot_sec || 0));
+    // Cycle Stats + Proportional Bar
+    const sotSec = Number(cyc.sot_sec || 0);
+    const offSec = Number(cyc.screen_off_sec || 0);
+    const deepSec = Math.min(offSec, Number(cyc.deep_sleep_sec || 0));
+    const awakeSec = Math.max(0, offSec - deepSec);
+    const totCycSec = Math.max(1, sotSec + deepSec + awakeSec);
+    const hasCycData = (sotSec + offSec) > 0;
+    setText("cyc-hero-sot", fmtDur(sotSec));
+    setText("cyc-elapsed", fmtDur(sotSec + offSec));
+    setText("cyc-deep-pct", offSec > 5 ? `${Number(cyc.deep_sleep_pct || 0).toFixed(1)}%` : "--%");
+    const stSoc = Number(cyc.start_soc || 0);
+    setText("cyc-sub", stSoc > 0 ? t("cyc.sub_soc", { soc: stSoc }) : t("cyc.sub"));
+    setText("cyc-start-pill", stSoc > 0 ? `${stSoc}% → ${batt.capacity ?? "--"}%` : `${batt.capacity ?? "--"}%`);
+    if ($("cyc-bar-sot")) $("cyc-bar-sot").style.width = hasCycData ? `${((sotSec / totCycSec) * 100).toFixed(1)}%` : "0%";
+    if ($("cyc-bar-deep")) $("cyc-bar-deep").style.width = hasCycData ? `${((deepSec / totCycSec) * 100).toFixed(1)}%` : "0%";
+    if ($("cyc-bar-awake")) $("cyc-bar-awake").style.width = hasCycData ? `${((awakeSec / totCycSec) * 100).toFixed(1)}%` : "0%";
+    setText("cyc-leg-sot", t("cyc.leg_sot", { dur: fmtDur(sotSec) }));
+    setText("cyc-leg-deep", t("cyc.leg_deep", { dur: fmtDur(deepSec) }));
+    setText("cyc-leg-awake", t("cyc.leg_awake", { dur: fmtDur(awakeSec) }));
+
+    setText("cyc-sot", fmtDur(sotSec));
     setText("cyc-sot-rate", fmtRate(cyc.sot_pct_hr));
-    setText("cyc-off", fmtDur(cyc.screen_off_sec || 0));
+    setText("cyc-off", fmtDur(offSec));
     setText("cyc-off-rate", fmtRate(cyc.off_pct_hr));
     setText("cyc-sleep", fmtDur(cyc.deep_sleep_sec || 0));
     const dsRate = Number(cyc.deep_sleep_pct_hr ?? -1);
@@ -1263,14 +1387,14 @@
       }
     }
 
-    setText("hero-ver-badge", d.version || "v2.5.3");
+    setText("hero-ver-badge", d.version || "v2.5.4");
     setText("hero-kver", d.kernel_version || "--");
 
     // About & Settings Sheet info
     setText("ab-device", d.device || "--");
     setText("ab-android", `SDK ${d.sdk_int || "--"}`);
     setText("ab-kernel", d.kernel_version || "--");
-    setText("ab-ver", d.version || "v2.5.3");
+    setText("ab-ver", d.version || "v2.5.4");
 
     // Capabilities UI visibility
     const bypassOk = caps.bypass_supported !== false;
@@ -1310,6 +1434,16 @@
     $("col-io-wrap")?.classList.toggle("hidden", caps.io_available === false);
     $("row-scroll-rro")?.classList.toggle("hidden", caps.rro_available === false);
     $("row-touch-rro")?.classList.toggle("hidden", caps.rro_available === false);
+    if ($("chk-gb-thermal")) {
+      $("chk-gb-thermal").disabled = (caps.thermal_unlock_supported === false);
+    }
+    if ($("row-f2fs-gc")) {
+      $("row-f2fs-gc").classList.toggle("hidden", caps.f2fs_available === false);
+    }
+    if ($("chk-f2fs-idle-gc")) {
+      $("chk-f2fs-idle-gc").disabled = (caps.f2fs_available === false);
+    }
+    $("gb-therm-warn")?.classList.toggle("hidden", Number(cfg.game_thermal_unlock ?? 0) !== 1);
 
     refreshLocalizedStateLabels(d);
 
@@ -1332,6 +1466,8 @@
       ["chk-gb", !!Number(cfg.game_booster_enabled)],
       ["chk-gb-dnd", !!Number(cfg.game_auto_dnd)],
       ["chk-gb-bright", !!Number(cfg.game_lock_brightness)],
+      ["chk-gb-net", Number(cfg.game_net_boost ?? 1) !== 0],
+      ["chk-gb-thermal", Number(cfg.game_thermal_unlock ?? 0) === 1],
       ["chk-hib", !!Number(cfg.hibernator_enabled)],
       ["chk-hib-media", !!Number(cfg.hibernator_skip_media)],
       ["chk-mob-off", Number(cfg.mobile_data_always_on) === 0],
@@ -1339,6 +1475,7 @@
       ["chk-bgr", Number(cfg.auto_restrict_bg) === 1],
       ["chk-freezer", Number(cfg.app_freezer) === 1],
       ["chk-clean-sched", Number(cfg.clean_sched_enabled) === 1],
+      ["chk-f2fs-idle-gc", Number(cfg.f2fs_idle_gc_enabled ?? 0) === 1],
       ["chk-firewall", Number(cfg.firewall_enabled) === 1],
       ["chk-adblock", Number(cfg.adblock_enabled) === 1],
     ];
@@ -2192,7 +2329,7 @@
       const pZ = Math.min(100, (zram / tot) * 100).toFixed(1);
       bar.innerHTML =
         `<div class="stor-seg" style="width:${pA}%;background:var(--accent)"></div>` +
-        `<div class="stor-seg" style="width:${pS}%;background:var(--violet)"></div>` +
+        `<div class="stor-seg" style="width:${pS}%;background:var(--ok)"></div>` +
         `<div class="stor-seg" style="width:${pZ}%;background:var(--warn)"></div>`;
     }
 
@@ -2333,13 +2470,13 @@
 
   /* ---- Fullscreen Storage Breakdown & CX File Explorer ---- */
   const STOR_CAT_META = {
-    apps_sys: { tKey: "cat.apps_sys", color: "#A8C7FA", catKey: null },
-    videos: { tKey: "cat.videos", color: "#FCA5A5", catKey: "videos" },
-    images: { tKey: "cat.images", color: "#7EE0B3", catKey: "images" },
-    audio: { tKey: "cat.audio", color: "#CBB7FF", catKey: "audio" },
-    docs: { tKey: "cat.docs", color: "#FCD34D", catKey: "docs" },
-    other: { tKey: "cat.other", color: "#94A3B8", catKey: "other" },
-    free: { tKey: "cat.free", color: "rgba(148,163,184,0.22)", catKey: null },
+    apps_sys: { tKey: "cat.apps_sys", color: "#E4E4E7", catKey: null },
+    videos: { tKey: "cat.videos", color: "#F87171", catKey: "videos" },
+    images: { tKey: "cat.images", color: "#34D399", catKey: "images" },
+    audio: { tKey: "cat.audio", color: "#F59E0B", catKey: "audio" },
+    docs: { tKey: "cat.docs", color: "#A1A1AA", catKey: "docs" },
+    other: { tKey: "cat.other", color: "#71717A", catKey: "other" },
+    free: { tKey: "cat.free", color: "rgba(161,161,170,0.22)", catKey: null },
   };
 
   function renderStorageBreakdown(d) {
@@ -2360,11 +2497,10 @@
     setText("cx-donut-used", `${usedG} / ${totG} GB`);
     setText("cx-donut-free", t("stor_v.free_line", { free: freeG, tot: totG }));
 
-    const ring = $("cx-donut-ring");
-    if (ring) {
-      const circ = 301.59;
-      ring.style.strokeDashoffset = (circ * (1 - pct / 100)).toFixed(2);
-      ring.style.stroke = pct >= 90 ? "var(--danger)" : (pct >= 75 ? "var(--warn)" : "var(--ok)");
+    const heroBar = $("stor-hero-bar");
+    if (heroBar) {
+      heroBar.style.width = `${pct.toFixed(1)}%`;
+      heroBar.style.background = pct >= 90 ? "var(--danger)" : (pct >= 75 ? "var(--warn)" : "var(--accent)");
     }
 
     const bar = $("stor-stack-bar");
@@ -3563,6 +3699,13 @@
     }
   }
 
+  function syncGuardCollapseButtons() {
+    if ($("fw-list-wrap")) $("fw-list-wrap").classList.toggle("collapsed", fwListCollapsed);
+    if ($("btn-fw-toggle-list")) $("btn-fw-toggle-list").textContent = t(fwListCollapsed ? "common.show_list" : "common.hide_list");
+    if ($("ac-list-wrap")) $("ac-list-wrap").classList.toggle("collapsed", acListCollapsed);
+    if ($("btn-ac-toggle-list")) $("btn-ac-toggle-list").textContent = t(acListCollapsed ? "common.show_list" : "common.hide_list");
+  }
+
   function renderFirewallList() {
     const d = guardFwCache;
     const listEl = $("fw-apps-list");
@@ -3579,6 +3722,7 @@
       if (q && !nicePkgLabel(a.pkg).toLowerCase().includes(q) && !a.pkg.toLowerCase().includes(q)) return false;
       return true;
     });
+    setText("fw-list-cnt", `${apps.length} apps`);
     listEl.innerHTML = "";
     if (!apps.length) {
       const emptyKey = (!q && guardFwFilter === "blocked") ? "guard.no_blocked" : "cx.empty";
@@ -3636,6 +3780,7 @@
       if (q && !nicePkgLabel(a.pkg).toLowerCase().includes(q) && !a.pkg.toLowerCase().includes(q)) return false;
       return true;
     });
+    setText("ac-list-cnt", `${apps.length} apps`);
     listEl.innerHTML = "";
     if (!apps.length) {
       const emptyKey = (!q && guardAcFilter === "disabled") ? "guard.no_disabled" : "cx.empty";
@@ -3853,6 +3998,8 @@
             saveLastRoute(page.id, subId);
             onTabOrSubActivated(page.id, subId);
           }
+          window.scrollTo({ top: 0, behavior: "instant" });
+          if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
         });
       });
     });
@@ -4124,6 +4271,10 @@
       $(id)?.addEventListener("change", async (e) => {
         const el = e.target;
         const checked = !!el.checked;
+        if (typeof opts.guardFn === "function" && !opts.guardFn(checked)) {
+          el.checked = !checked;
+          return;
+        }
         const v = opts.invert ? (checked ? 0 : 1) : (checked ? 1 : 0);
         if (!lastStateData) lastStateData = { config: {} };
         if (!lastStateData.config) lastStateData.config = {};
@@ -4160,6 +4311,19 @@
     chkBind("chk-gb", "game_booster_enabled", { colId: "col-gb", onKey: "toast.gb_on", offKey: "toast.gb_off" });
     chkBind("chk-gb-dnd", "game_auto_dnd", { onKey: "toast.dnd_on", offKey: "toast.dnd_off" });
     chkBind("chk-gb-bright", "game_lock_brightness", { onKey: "toast.bright_lock_on", offKey: "toast.bright_lock_off" });
+    chkBind("chk-gb-net", "game_net_boost", { onKey: "gb.net_on", offKey: "gb.net_off" });
+    chkBind("chk-gb-thermal", "game_thermal_unlock", {
+      guardFn: () => {
+        if (lastStateData?.capabilities?.thermal_unlock_supported === false) {
+          showToast(t("gb.therm_unavail"));
+          return false;
+        }
+        return true;
+      },
+      onKey: "gb.therm_on",
+      offKey: "gb.therm_off",
+      afterSave: (on) => $("gb-therm-warn")?.classList.toggle("hidden", !on),
+    });
     chkBind("chk-hib", "hibernator_enabled", { colId: "col-hib", onKey: "toast.hib_on", offKey: "toast.hib_off" });
     chkBind("chk-hib-media", "hibernator_skip_media", { onKey: "toast.hib_media_on", offKey: "toast.hib_media_off" });
     chkBind("chk-mob-off", "mobile_data_always_on", { invert: true, onKey: "toast.mob_on", offKey: "toast.mob_off" });
@@ -4169,6 +4333,17 @@
     chkBind("chk-clean-sched", "clean_sched_enabled", {
       colId: "col-clean-sched",
       afterSave: (on) => showToast(on ? t("cln.sched_on", { d: Number(lastStateData?.config?.clean_sched_days ?? 7) }) : t("cln.sched_off")),
+    });
+    chkBind("chk-f2fs-idle-gc", "f2fs_idle_gc_enabled", {
+      guardFn: () => {
+        if (lastStateData?.capabilities?.f2fs_available === false) {
+          showToast(t("maint.f2fs_unavail"));
+          return false;
+        }
+        return true;
+      },
+      onKey: "maint.f2fs_on",
+      offKey: "maint.f2fs_off",
     });
     chkBind("chk-firewall", "firewall_enabled", {
       onKey: "guard.fw_on",
@@ -4842,7 +5017,14 @@
       btn.disabled = false;
       if (r && r.ok) {
         res.className = "result-banner ok";
-        res.textContent = t("maint.done", { compiled: r.compiled || 0, checked: r.checked || 0, fstrim: r.fstrim || "ok" });
+        if (r.f2fs_gc && r.f2fs_gc !== "unsupported") {
+          const gcTxt = (r.f2fs_dirty_before > 0 || r.f2fs_dirty_after > 0)
+            ? `${r.f2fs_gc} (${r.f2fs_dirty_before}→${r.f2fs_dirty_after})`
+            : r.f2fs_gc;
+          res.textContent = t("maint.done_f2fs", { compiled: r.compiled || 0, checked: r.checked || 0, fstrim: r.fstrim || "ok", gc: gcTxt });
+        } else {
+          res.textContent = t("maint.done", { compiled: r.compiled || 0, checked: r.checked || 0, fstrim: r.fstrim || "ok" });
+        }
       } else {
         res.className = "result-banner warn";
         res.textContent = r?.err || t("maint.err");
@@ -4897,6 +5079,33 @@
           this.classList.add("hidden");
         }
       });
+    });
+
+    $("btn-cpu-pause")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      cpuPaused = !cpuPaused;
+      syncCpuPauseBtn();
+      if (lastLiveData?.perf) renderOverviewCpu(lastLiveData.perf);
+    });
+    $("ov-cpu-jump")?.addEventListener("click", () => navigateTo("page-perf", "perf-kernel"));
+
+    syncGuardCollapseButtons();
+    $("btn-fw-toggle-list")?.addEventListener("click", () => {
+      fwListCollapsed = !fwListCollapsed;
+      try { localStorage.setItem("fe_fw_col", fwListCollapsed ? "1" : "0"); } catch (e) {}
+      syncGuardCollapseButtons();
+    });
+    $("btn-ac-toggle-list")?.addEventListener("click", () => {
+      acListCollapsed = !acListCollapsed;
+      try { localStorage.setItem("fe_ac_col", acListCollapsed ? "1" : "0"); } catch (e) {}
+      syncGuardCollapseButtons();
+    });
+
+    $("btn-theme")?.addEventListener("click", () => {
+      const order = ["dark", "light", "auto"];
+      const next = order[(order.indexOf(curTheme) + 1) % order.length];
+      applyTheme(next);
+      showToast(`${t("set.theme")}: ${t("theme." + next)}`);
     });
 
     bindSeg("lang-seg", "data-lang", (v) => applyLang(v, true));
@@ -5035,8 +5244,8 @@
 
   /* ---- Boot Initialization ---- */
   async function init() {
-    let savedTheme = "auto";
-    try { savedTheme = localStorage.getItem(CACHE_KEY_THEME) || "auto"; } catch (e) {}
+    let savedTheme = "dark";
+    try { savedTheme = localStorage.getItem(CACHE_KEY_THEME) || "dark"; } catch (e) {}
     applyTheme(savedTheme);
     if (!HAS_NATIVE) {
       try {

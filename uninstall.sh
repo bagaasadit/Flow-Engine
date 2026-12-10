@@ -40,12 +40,13 @@ mkdir -p "$SNAP_DIR" 2>/dev/null
 [ -r /data/adb/flow_engine/autostart_blocked.list ] && cp -f /data/adb/flow_engine/autostart_blocked.list "$SNAP_DIR/autostart_blocked.list" 2>/dev/null
 [ -r /data/adb/flow_engine/gamelist.txt ] && cp -f /data/adb/flow_engine/gamelist.txt "$SNAP_DIR/gamelist.txt" 2>/dev/null
 [ -r /data/adb/flow_engine/run/sleep_snap.conf ] && cp -f /data/adb/flow_engine/run/sleep_snap.conf "$SNAP_DIR/sleep_snap.conf" 2>/dev/null
+[ -r /data/adb/flow_engine/run/saver_snap.conf ] && cp -f /data/adb/flow_engine/run/saver_snap.conf "$SNAP_DIR/saver_snap.conf" 2>/dev/null
 if [ ! -r /data/local/tmp/.flow_notify.dex ] && [ -r "$MODDIR/bin/flow_notify.dex" ]; then
     cp -f "$MODDIR/bin/flow_notify.dex" /data/local/tmp/.flow_notify.dex 2>/dev/null || true
     chmod 0644 /data/local/tmp/.flow_notify.dex 2>/dev/null || true
 fi
 
-# Clean up Flow Firewall rules & System Adblock bind mount immediately
+# Clean up Flow Firewall rules, Gaming Net mangle chain & System Adblock bind mount immediately
 for _ipt in /system/bin/iptables /system/bin/ip6tables; do
     [ -x "$_ipt" ] || continue
     while "$_ipt" -w 2 -D OUTPUT -j flow_fw 2>/dev/null; do :; done
@@ -54,6 +55,42 @@ for _ipt in /system/bin/iptables /system/bin/ip6tables; do
     "$_ipt" -w 2 -X flow_fw 2>/dev/null || true
     "$_ipt" -w 2 -F flow_fw_new 2>/dev/null || true
     "$_ipt" -w 2 -X flow_fw_new 2>/dev/null || true
+    while "$_ipt" -w 2 -t mangle -D OUTPUT -j flow_game_net 2>/dev/null; do :; done
+    "$_ipt" -w 2 -t mangle -F flow_game_net 2>/dev/null || true
+    "$_ipt" -w 2 -t mangle -X flow_game_net 2>/dev/null || true
+done
+if [ -f /dev/.flow_engine_rt/thermal_paused ]; then
+    _th_svc="$(cat /dev/.flow_engine_rt/thermal_paused 2>/dev/null | tr -d ' \t\r\n')"
+    [ -n "$_th_svc" ] || _th_svc="thermal-engine"
+    start "$_th_svc" >/dev/null 2>&1 || true
+    rm -f /dev/.flow_engine_rt/thermal_paused
+fi
+if [ -f /dev/.flow_engine_rt/game_net_snap.conf ]; then
+    while IFS='|' read -r _k _a _b _c _d _e; do
+        case "$_k" in
+            TC)
+                [ -d "/sys/class/net/$_a" ] || continue
+                if [ "$_b" = "root" ]; then
+                    tc qdisc replace dev "$_a" root fq_codel quantum "$_c" target "$_d" interval "$_e" ecn >/dev/null 2>&1 || true
+                else
+                    _par="${_b#parent }"
+                    tc qdisc replace dev "$_a" parent "$_par" fq_codel quantum "$_c" target "$_d" interval "$_e" ecn >/dev/null 2>&1 || true
+                fi
+                ;;
+            IRQ)
+                [ -w "/proc/irq/$_a/smp_affinity" ] && printf '%s\n' "$_b" > "/proc/irq/$_a/smp_affinity" 2>/dev/null || true
+                ;;
+            WIFI_LL)
+                cmd wifi force-low-latency-mode disabled >/dev/null 2>&1 || true
+                ;;
+        esac
+    done < /dev/.flow_engine_rt/game_net_snap.conf
+    rm -f /dev/.flow_engine_rt/game_net_snap.conf
+fi
+for _f2gc in /sys/fs/f2fs/*/gc_urgent; do
+    [ -w "$_f2gc" ] || continue
+    _gcv="$(cat "$_f2gc" 2>/dev/null | tr -d ' \t\r\n')"
+    [ "$_gcv" = "0" ] || printf '0\n' > "$_f2gc" 2>/dev/null || true
 done
 _um_m="/proc/1/mounts"
 [ -r "$_um_m" ] || _um_m="/proc/mounts"
@@ -202,11 +239,17 @@ fi
     device_config delete activity_manager bg_current_drain_auto_restrict_abusive_apps_enabled >/dev/null 2>&1 || true
 
     cmd deviceidle unforce >/dev/null 2>&1 || true
+    cmd power set-adaptive-power-saver-enabled false >/dev/null 2>&1 || true
+    for _ak in advertise_is_enabled disable_vibration disable_animation defer_full_backup defer_keyvalue_backup enable_firewall enable_datasaver disable_launch_boost enable_brightness_adjustment adjust_brightness_factor location_mode force_all_apps_standby force_background_check disable_optional_sensors disable_aod soundtrigger_mode enable_quick_doze enable_night_mode; do
+        device_config clear_override battery_saver "${_ak}_adaptive" >/dev/null 2>&1 || true
+        device_config delete battery_saver "${_ak}_adaptive" >/dev/null 2>&1 || true
+    done
+
     if [ -r "$SNAP_DIR/sleep_snap.conf" ]; then
-        _sdw="$(awk -F= '$1=="did_wifi"{print $2}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
-        _sow="$(awk -F= '$1=="orig_wifi"{print $2}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
-        _sdb="$(awk -F= '$1=="did_bt"{print $2}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
-        _sob="$(awk -F= '$1=="orig_bt"{print $2}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
+        _sdw="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="did_wifi"){print substr($0,i+1); exit}}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
+        _sow="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="orig_wifi"){print substr($0,i+1); exit}}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
+        _sdb="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="did_bt"){print substr($0,i+1); exit}}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
+        _sob="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="orig_bt"){print substr($0,i+1); exit}}' "$SNAP_DIR/sleep_snap.conf" 2>/dev/null)"
         if [ "$_sdw" = "1" ] && [ "$_sow" = "1" ]; then
             cmd wifi set-wifi-enabled enabled >/dev/null 2>&1 || svc wifi enable >/dev/null 2>&1 || true
         fi
@@ -214,9 +257,38 @@ fi
             cmd bluetooth_manager enable >/dev/null 2>&1 || svc bluetooth enable >/dev/null 2>&1 || true
         fi
     fi
-    settings put global low_power 0 >/dev/null 2>&1 || true
-    settings put global wifi_scan_always_enabled 1 >/dev/null 2>&1 || true
-    settings put global ble_scan_always_enabled 1 >/dev/null 2>&1 || true
+
+    if [ -r "$SNAP_DIR/saver_snap.conf" ]; then
+        _sws="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="orig_wifi_scan"){print substr($0,i+1); exit}}' "$SNAP_DIR/saver_snap.conf" 2>/dev/null)"
+        _sbs="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="orig_ble_scan"){print substr($0,i+1); exit}}' "$SNAP_DIR/saver_snap.conf" 2>/dev/null)"
+        _smd="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="orig_mobile_data"){print substr($0,i+1); exit}}' "$SNAP_DIR/saver_snap.conf" 2>/dev/null)"
+        _slp="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="orig_low_power"){print substr($0,i+1); exit}}' "$SNAP_DIR/saver_snap.conf" 2>/dev/null)"
+        _sdlp="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="did_low_power"){print substr($0,i+1); exit}}' "$SNAP_DIR/saver_snap.conf" 2>/dev/null)"
+        _sdbc="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="did_bs_const"){print substr($0,i+1); exit}}' "$SNAP_DIR/saver_snap.conf" 2>/dev/null)"
+        _sbc="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="orig_bs_const"){print substr($0,i+1); exit}}' "$SNAP_DIR/saver_snap.conf" 2>/dev/null)"
+        if [ "$_sdbc" = "1" ]; then
+            if [ "$_sbc" = "__NULL__" ] || [ -z "$_sbc" ]; then
+                settings delete global battery_saver_constants >/dev/null 2>&1 || true
+            else
+                settings put global battery_saver_constants "$_sbc" >/dev/null 2>&1 || true
+            fi
+        fi
+        if [ "$_sdlp" = "1" ]; then
+            if [ "${_slp:-0}" = "1" ]; then
+                cmd power set-mode 1 >/dev/null 2>&1 || settings put global low_power 1 >/dev/null 2>&1 || true
+            else
+                cmd power set-mode 0 >/dev/null 2>&1 || settings put global low_power 0 >/dev/null 2>&1 || true
+            fi
+        fi
+        [ -n "$_sws" ] && settings put global wifi_scan_always_enabled "$_sws" >/dev/null 2>&1 || true
+        [ -n "$_sbs" ] && settings put global ble_scan_always_enabled "$_sbs" >/dev/null 2>&1 || true
+        [ -n "$_smd" ] && settings put global mobile_data_always_on "$_smd" >/dev/null 2>&1 || true
+    else
+        cmd power set-mode 0 >/dev/null 2>&1 || true
+        settings put global low_power 0 >/dev/null 2>&1 || true
+        settings put global wifi_scan_always_enabled 1 >/dev/null 2>&1 || true
+        settings put global ble_scan_always_enabled 1 >/dev/null 2>&1 || true
+    fi
 
     rm -rf /data/adb/flow_engine
     [ "$_pm_ok" = "1" ] && rm -rf "$SNAP_DIR"

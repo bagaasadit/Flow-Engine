@@ -1,8 +1,8 @@
 id=flow_engine
 name=Flow Engine
-version=v2.5.3
-versionCode=253
+version=v2.5.4
+versionCode=254
 author=bagaasadit
-description=Universal Root Performance & Battery Ecosystem — Companion App, 5 Quick Settings Tiles, 1 Hz Live Telemetry, Memory Inspector, Storage Explorer & Smart Cleaner, Per-App Firewall, System Adblock, App Control & RRO Physics.
+description=Native root engine for intelligent battery, thermal, performance, and system governance on Android.
 updateJson=https://raw.githubusercontent.com/bagaasadit/Flow-Engine/main/update.json
 webuiIcon=webroot/icon.png

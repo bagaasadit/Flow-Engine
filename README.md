@@ -6,13 +6,13 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ## Download & OTA Support
 
-* **Latest Release (`v2.5.3`):** [`Flow-Engine-v2.5.3.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.3/Flow-Engine-v2.5.3.zip) (`509,170 bytes`)
-  * **SHA-256:** `4a56783fccb66f71e4c89ed511397b3cd1748fb4449c8b5715120d4773f88597`
+* **Latest Release (`v2.5.4`):** [`Flow-Engine-v2.5.4.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.4/Flow-Engine-v2.5.4.zip) (`687,871 bytes`)
+  * **SHA-256:** `8925c7923bca1bddacdc327f4caa6b48bb8c519795402db970990447e304e134`
 * **OTA Auto-Update:** Built into `module.prop` via `update.json` for direct updates inside Magisk / KernelSU / BakaSU / APatch.
 
 ---
 
-## Core Architecture & Features (`v2.5.3`)
+## Core Architecture & Features (`v2.5.4`)
 
 1. **Zero-Root Companion App & 5 Quick Settings Tiles**
    * Automatically installs `com.flow.monitor.ui` without touching `/system` partitions.
@@ -21,7 +21,7 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
    * Quick Settings Tiles: **Bypass Charging**, **Battery Saver**, **AOSP Physics**, **Hibernator**, and **Game Booster**.
 2. **Power & 1 Hz Live Battery Intelligence**
    * Live current (`mA`), power (`W`), temperature (`CPU` / `Battery` / `Skin`), and ETA graphs with automatic **Charging / Discharging auto-switch** on USB plug and unplug.
-   * Adaptive Hardware Bypass Charging (auto-activates during games if enabled), configurable Charge Limit (`stop` / `resume`), Thermal Cooldown limit, Custom Charging Speed (`mA`), Battery Saver (`Daily` / `Extreme`), Scheduled Auto-Sleep, and persistent Cycle / Charge / Health history logs.
+   * Adaptive Hardware Bypass Charging (auto-activates during games if enabled), configurable Charge Limit (`stop` / `resume`), Thermal Cooldown limit, Custom Charging Speed (`mA`), Android 17 Battery Saver policy (`Daily` Adaptive / `Extreme`), `CLOCK_BOOTTIME_ALARM`-backed Deep Sleep Doze / Scheduled Auto-Sleep / Hibernator timers, and persistent Cycle (`>= 10%` unplug reset) / Charge / Health history logs.
 3. **Storage & File Explorer (`Browse` / `Analyze` / `Clean`)**
    * Donut gauge summary with **Local** (Internal Storage, removable SD Card auto-detection, Downloads, Apps, Recycle Bin with inline ON/OFF toggle) and **Library** (Images, Audio, Videos, Documents, New Files, APKs, Archives) views.
    * Built-in real photo thumbnails and APK icon previews (`FlowAppMeta`), private `FlowFileProvider` native file opening, Action Sheet (`Install APK`, `Open` / `Open with App`, `Open Folder`, `Rename`, `Delete`) across Browse & Analyze, and root APK installer.
@@ -32,17 +32,17 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
    * **Per-App Firewall:** Blocks Wi-Fi and Cellular (`iptables` / `ip6tables` `flow_fw` chain) per package without occupying Android's VPN slot.
    * **App Control:** Toggle `BOOT_COMPLETED` receivers, manage `AppOps` (`RUN_ANY_IN_BACKGROUND`, `READ_CLIPBOARD`, `LOCATION`, `WAKE_LOCK`), and safely freeze/disable bloatware with core system package protection.
 5. **Performance, Memory Inspector, Display & AOSP Physics**
-   * Live Memory Inspector (`Foreground` / `Service` / `Cached` / `Paused (OS)` cgroup freezer / `Frozen`), Game Booster (per-app profiles & resolution downscale), Flow Hibernator & Doze Whitelist, Kernel tuning (`FKM` / GPU / I/O / TCP) that leaves Flow kernel defaults untouched unless set to Custom, calibrated KCAL presets, custom Animation Scale (`1.0x | 0.75x | 0.5x | 0.25x | Off` + `0.00x – 1.50x` slider), and AOSP Scroll/Touch RRO overlays.
-   * Bilingual **English / Bahasa Indonesia** UI, **Auto / Dark / Light** Material You themes, and full JSON config backup/restore.
+   * Overview **Realtime CPU Load Monitor** (1s SVG waveform & per-core MHz), Live Memory Inspector (`Foreground` / `Service` / `Cached` / `Paused (OS)` cgroup freezer / `Frozen`), Game Booster (per-app profiles, resolution downscale, Gaming Network Low-Latency, opt-in Thermal Unlock with failsafe), F2FS Smart GC (1-Tap Maintenance & optional idle-charging GC), Flow Hibernator & Doze Whitelist, Kernel tuning (`FKM` / GPU / I/O / TCP) that leaves Flow kernel defaults untouched unless set to Custom, calibrated KCAL presets, custom Animation Scale (`1.0x | 0.75x | 0.5x | 0.25x | Off` + `0.00x – 1.50x` slider), and AOSP Scroll/Touch RRO overlays.
+   * Monochrome **Flow-X × NexUX** Companion UI (`Dark` default / `Light` / `Auto`), bilingual **English / Bahasa Indonesia** localization, and full JSON config backup/restore.
 
 ---
 
 ## Installation & Uninstallation
 
-1. Download [`Flow-Engine-v2.5.3.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.3/Flow-Engine-v2.5.3.zip).
+1. Download [`Flow-Engine-v2.5.4.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.4/Flow-Engine-v2.5.4.zip).
 2. Flash in **Magisk**, **KernelSU**, **BakaSU**, or **APatch** and **Reboot** once.
 3. Open the **Flow Engine** app from your launcher (or via your root manager WebUI).
-4. **Clean Uninstall:** Removing the module cleanly restores charging nodes, unmounts `/system/etc/hosts`, deletes `flow_fw` `iptables`/`ip6tables` chains, resets ROM settings/overlays, and removes the Companion App on reboot.
+4. **Clean Uninstall:** Removing the module cleanly restores charging nodes, resets F2FS `gc_urgent` and Game Booster thermal/network state, unmounts `/system/etc/hosts`, deletes `flow_fw` `iptables`/`ip6tables` chains, resets ROM settings/overlays, and removes the Companion App on reboot.
 
 ---
 

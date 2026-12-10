@@ -175,7 +175,11 @@ def build_apk():
 
     icon_app_path = os.path.join(APP_SRC, "res", "drawable-nodpi", "ic_launcher.png")
     icon_web_path = os.path.join(WEBROOT_DIR, "icon.png")
-    generate_launcher_png([icon_app_path, icon_web_path], 192)
+    if os.path.exists(icon_app_path):
+        if not os.path.exists(icon_web_path):
+            shutil.copy2(icon_app_path, icon_web_path)
+    else:
+        generate_launcher_png([icon_app_path, icon_web_path], 192)
 
     java_files = []
     java_root = os.path.join(APP_SRC, "java")

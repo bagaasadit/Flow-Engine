@@ -462,6 +462,10 @@ probe_hw_caps_sh() {
     ([ "${SDK_INT:-0}" -eq 0 ] || [ "${SDK_INT:-0}" -ge 31 ]) && GAME_MODE_SUPPORTED=1 || GAME_MODE_SUPPORTED=0
     ([ "${SDK_INT:-0}" -eq 0 ] || [ "${SDK_INT:-0}" -ge 33 ]) && GAME_DOWNSCALE_SUPPORTED=1 || GAME_DOWNSCALE_SUPPORTED=0
     ([ "${SDK_INT:-0}" -eq 0 ] || [ "${SDK_INT:-0}" -ge 35 ]) && SOFT_HIB_NATIVE=1 || SOFT_HIB_NATIVE=0
+    F2FS_AVAILABLE="${F2FS_AVAILABLE:-0}"
+    F2FS_SYSFS_DIR="${F2FS_SYSFS_DIR:-}"
+    THERMAL_SVC="${THERMAL_SVC:-}"
+    CPU_CORE_COUNT="${CPU_CORE_COUNT:-8}"
 }
 
 load_hw_caps() {
@@ -470,6 +474,10 @@ load_hw_caps() {
     else
         probe_hw_caps_sh
     fi
+    F2FS_AVAILABLE="${F2FS_AVAILABLE:-0}"
+    F2FS_SYSFS_DIR="${F2FS_SYSFS_DIR:-}"
+    THERMAL_SVC="${THERMAL_SVC:-}"
+    CPU_CORE_COUNT="${CPU_CORE_COUNT:-8}"
     if [ -n "$GPU_GOV_PATH" ]; then
         GPU_DIR="${GPU_GOV_PATH%/*}"
     else
@@ -1103,6 +1111,8 @@ cmd_status() {
     [ "$c_gb_lvl" = "max" ] && c_gb_lvl="competitive"
     c_gb_dnd="$(get_conf game_auto_dnd 0)"
     c_gb_brt="$(get_conf game_lock_brightness 1)"
+    c_gb_therm="$(get_conf game_thermal_unlock 0)"
+    c_gb_net="$(get_conf game_net_boost 1)"
     c_kprof="$(get_conf kernel_profile flow_default)"
     c_kpres="$(get_conf kcal_preset stock)"
     c_mob="$(get_conf mobile_data_always_on 0)"
@@ -1128,6 +1138,7 @@ cmd_status() {
     c_rec_bin="$(get_conf recycle_bin_enabled 1)"
     c_cln_en="$(get_conf clean_sched_enabled 0)"
     c_cln_days="$(get_conf clean_sched_days 7)"
+    c_f2fs_gc="$(get_conf f2fs_idle_gc_enabled 0)"
     c_fw_en="$(get_conf firewall_enabled 0)"
     c_adb_en="$(get_conf adblock_enabled 0)"
 
@@ -1154,6 +1165,8 @@ cmd_status() {
     [ "$GAME_MODE_SUPPORTED" = "1" ] && cap_gmode="true" || cap_gmode="false"
     [ "$GAME_DOWNSCALE_SUPPORTED" = "1" ] && cap_gds="true" || cap_gds="false"
     [ "$SOFT_HIB_NATIVE" = "1" ] && cap_shib="true" || cap_shib="false"
+    [ -n "$THERMAL_SVC" ] && cap_therm="true" || cap_therm="false"
+    [ "$F2FS_AVAILABLE" = "1" ] && cap_f2fs="true" || cap_f2fs="false"
     _stock_ua="$(get_stock_charge_cur)"
     _stock_ma=$((_stock_ua / 1000))
 
@@ -1205,7 +1218,7 @@ cmd_status() {
     cat <<EOF
 {
   "ok": true,
-  "version": "v2.5.3",
+  "version": "v2.5.4",
   "daemon_pid": $dpid,
   "device": "$(json_esc "$DEVICE_NAME")",
   "sdk_int": ${SDK_INT:-0},
@@ -1239,7 +1252,9 @@ cmd_status() {
     "rro_available": $cap_rro,
     "game_mode_supported": $cap_gmode,
     "game_downscale_supported": $cap_gds,
-    "soft_hib_native": $cap_shib
+    "soft_hib_native": $cap_shib,
+    "thermal_unlock_supported": $cap_therm,
+    "f2fs_available": $cap_f2fs
   },
   "live": $live_payload,
   "memory": {
@@ -1342,6 +1357,8 @@ cmd_status() {
     "game_mode_level": "$(json_esc "$c_gb_lvl")",
     "game_auto_dnd": $c_gb_dnd,
     "game_lock_brightness": $c_gb_brt,
+    "game_thermal_unlock": $c_gb_therm,
+    "game_net_boost": $c_gb_net,
     "kernel_profile": "$(json_esc "$c_kprof")",
     "kcal_preset": "$(json_esc "$c_kpres")",
     "mobile_data_always_on": $c_mob,
@@ -1367,6 +1384,7 @@ cmd_status() {
     "recycle_bin_enabled": $c_rec_bin,
     "clean_sched_enabled": $c_cln_en,
     "clean_sched_days": $c_cln_days,
+    "f2fs_idle_gc_enabled": $c_f2fs_gc,
     "firewall_enabled": $c_fw_en,
     "adblock_enabled": $c_adb_en
   }
@@ -1690,7 +1708,7 @@ cmd_set_conf() {
     [ -n "$key" ] && [ -n "$val" ] || { echo '{"ok":false,"err":"missing_args"}'; return 1; }
     valid=0
     case "$key" in
-        bypass_charging|charge_limit_enabled|charge_temp_limit_enabled|auto_bypass_game|bypass_notify|charge_full_notify|charge_limit_notify|bypass_auto_off_unplug|temp_warn_enabled|game_booster_enabled|game_auto_dnd|game_lock_brightness|mobile_data_always_on|disable_blurs|auto_restrict_bg|app_freezer|battery_saver_enabled|battery_saver_auto_enabled|battery_saver_agg_doze|hibernator_enabled|hibernator_skip_media|auto_sleep_enabled|auto_sleep_radios|recycle_bin_enabled|clean_sched_enabled|firewall_enabled|adblock_enabled)
+        bypass_charging|charge_limit_enabled|charge_temp_limit_enabled|auto_bypass_game|bypass_notify|charge_full_notify|charge_limit_notify|bypass_auto_off_unplug|temp_warn_enabled|game_booster_enabled|game_auto_dnd|game_lock_brightness|game_thermal_unlock|game_net_boost|mobile_data_always_on|disable_blurs|auto_restrict_bg|app_freezer|battery_saver_enabled|battery_saver_auto_enabled|battery_saver_agg_doze|hibernator_enabled|hibernator_skip_media|auto_sleep_enabled|auto_sleep_radios|recycle_bin_enabled|clean_sched_enabled|f2fs_idle_gc_enabled|firewall_enabled|adblock_enabled)
             [ "$val" = "0" ] || [ "$val" = "1" ] && valid=1
             ;;
         clean_sched_days)
@@ -2084,6 +2102,43 @@ cmd_game_downscale() {
     echo "{\"ok\":true,\"pkg\":\"$pkg\",\"scale\":\"$scale\"}"
 }
 
+detect_f2fs_data_dir() {
+    if [ -n "$F2FS_SYSFS_DIR" ] && [ -w "$F2FS_SYSFS_DIR/gc_urgent" ]; then
+        printf '%s' "$F2FS_SYSFS_DIR"
+        return 0
+    fi
+    _dev="$(awk '$2=="/data" && $3=="f2fs" {print $1; exit}' /proc/mounts 2>/dev/null)"
+    [ -n "$_dev" ] || return 1
+    _real="$(readlink -f "$_dev" 2>/dev/null)"
+    [ -n "$_real" ] || _real="$_dev"
+    _base="${_real##*/}"
+    [ -n "$_base" ] && [ -w "/sys/fs/f2fs/$_base/gc_urgent" ] || return 1
+    printf '/sys/fs/f2fs/%s' "$_base"
+    return 0
+}
+
+write_f2fs_gc_sh() {
+    _gp="$1"; _gv="$2"
+    [ -w "$_gp" ] || return 1
+    _gi=0
+    while [ "$_gi" -lt 3 ]; do
+        if printf '%s\n' "$_gv" > "$_gp" 2>/dev/null; then
+            return 0
+        fi
+        _gi=$((_gi + 1))
+        sleep 0.05 2>/dev/null || sleep 1
+    done
+    return 1
+}
+
+read_batt_temp_tenths_sh() {
+    _bt="$(awk -F= '$1=="POWER_SUPPLY_TEMP"{print $2+0; exit}' "$BATT_UEVENT" 2>/dev/null)"
+    if [ -z "$_bt" ] && [ -r /sys/class/power_supply/battery/temp ]; then
+        _bt="$(read_num /sys/class/power_supply/battery/temp 0)"
+    fi
+    printf '%s' "${_bt:-0}"
+}
+
 cmd_maintenance() {
     targets="$({
         pm list packages -3 2>/dev/null | sed 's/^package://'
@@ -2124,7 +2179,46 @@ cmd_maintenance() {
 
     fstrim_res="ok"
     sm fstrim >/dev/null 2>&1 || fstrim_res="skipped"
-    echo "{\"ok\":true,\"checked\":$checked,\"compiled\":$compiled,\"remaining\":$remaining,\"fstrim\":\"$fstrim_res\"}"
+
+    f2fs_gc="unsupported"
+    f2fs_dirty_before=0
+    f2fs_dirty_after=0
+    _f2fs_dir="$(detect_f2fs_data_dir 2>/dev/null)"
+    if [ -n "$_f2fs_dir" ] && [ -w "$_f2fs_dir/gc_urgent" ]; then
+        f2fs_dirty_before="$(read_num "$_f2fs_dir/dirty_segments" 0)"
+        f2fs_dirty_after="$f2fs_dirty_before"
+        _bt_gc="$(read_batt_temp_tenths_sh)"
+        if [ "$f2fs_dirty_before" -le 20 ] 2>/dev/null; then
+            f2fs_gc="clean"
+        elif [ "$_bt_gc" -ge 420 ] 2>/dev/null; then
+            f2fs_gc="skipped_temp"
+        elif write_f2fs_gc_sh "$_f2fs_dir/gc_urgent" 1; then
+            f2fs_gc="done"
+            _gc_i=0
+            while [ "$_gc_i" -lt 6 ]; do
+                sleep 2
+                _gc_i=$((_gc_i + 1))
+                _cur_d="$(read_num "$_f2fs_dir/dirty_segments" -1)"
+                [ "$_cur_d" -ge 0 ] 2>/dev/null && f2fs_dirty_after="$_cur_d"
+                if [ "$_cur_d" -ge 0 ] 2>/dev/null && [ "$_cur_d" -le 20 ] 2>/dev/null; then
+                    f2fs_gc="clean"
+                    break
+                fi
+                _bt_gc="$(read_batt_temp_tenths_sh)"
+                if [ "$_bt_gc" -ge 420 ] 2>/dev/null; then
+                    f2fs_gc="aborted_temp"
+                    break
+                fi
+            done
+            write_f2fs_gc_sh "$_f2fs_dir/gc_urgent" 0 || true
+            _after_d="$(read_num "$_f2fs_dir/dirty_segments" -1)"
+            [ "$_after_d" -ge 0 ] 2>/dev/null && f2fs_dirty_after="$_after_d"
+        else
+            f2fs_gc="skipped"
+        fi
+    fi
+
+    echo "{\"ok\":true,\"checked\":$checked,\"compiled\":$compiled,\"remaining\":$remaining,\"fstrim\":\"$fstrim_res\",\"f2fs_gc\":\"$f2fs_gc\",\"f2fs_dirty_before\":$f2fs_dirty_before,\"f2fs_dirty_after\":$f2fs_dirty_after}"
 }
 
 is_screen_on_sh() {
@@ -2152,6 +2246,141 @@ is_media_playing() {
     dumpsys media_session 2>/dev/null | cat | grep -qE "state=PlaybackState \{state=(PLAYING|3[,)])|PlaybackState \{state=3,"
 }
 
+is_tethering_active() {
+    if dumpsys tethering 2>/dev/null | cat | awk '
+        /Upstream wanted: true/ { f = 1 }
+        /Current upstream interface\(s\):/ {
+            v = $0
+            sub(/^.*:[ \t]*/, "", v)
+            if (v != "" && v != "null" && v != "[]") f = 1
+        }
+        END { exit !f }
+    '; then
+        return 0
+    fi
+    if ip link show up 2>/dev/null | grep -qE '^[0-9]+: (softap|ap_br_|rndis|bt-pan|ncm)[0-9a-zA-Z_-]*[@:]'; then
+        return 0
+    fi
+    return 1
+}
+
+is_in_call() {
+    if dumpsys telephony.registry 2>/dev/null | cat | grep -qE 'mCallState=[12]'; then
+        return 0
+    fi
+    if dumpsys audio 2>/dev/null | cat | grep -qE 'mMode=[1234][, \]]|Audio mode: (MODE_RINGTONE|MODE_IN_CALL|MODE_IN_COMMUNICATION|MODE_CALL_SCREENING)'; then
+        return 0
+    fi
+    if dumpsys telecom 2>/dev/null | cat | awk '
+        /^  mCalls:/ { c = 1; next }
+        c && /^  [A-Za-z]/ { c = 0 }
+        c && /(Call\{|TC@)/ { f = 1 }
+        END { exit !f }
+    '; then
+        return 0
+    fi
+    return 1
+}
+
+snap_get_kv() {
+    [ -r "$1" ] || return 1
+    S_K="$2" awk '{
+        i = index($0, "=")
+        if (i > 0 && substr($0, 1, i - 1) == ENVIRON["S_K"]) {
+            print substr($0, i + 1)
+            exit
+        }
+    }' "$1" 2>/dev/null
+}
+
+snap_set_kv() {
+    [ -f "$1" ] || return 1
+    S_K="$2" S_V="$3" awk '
+        BEGIN { done = 0; k = ENVIRON["S_K"]; v = ENVIRON["S_V"] }
+        {
+            i = index($0, "=")
+            if (i > 0 && substr($0, 1, i - 1) == k) {
+                print k "=" v
+                done = 1
+                next
+            }
+            print
+        }
+        END { if (!done) print k "=" v }
+    ' "$1" > "$1.tmp.$$" 2>/dev/null && mv -f "$1.tmp.$$" "$1" && chmod 600 "$1" 2>/dev/null || true
+}
+
+_FE_ADAPTIVE_KEYS="advertise_is_enabled disable_vibration disable_animation defer_full_backup defer_keyvalue_backup enable_firewall enable_datasaver disable_launch_boost enable_brightness_adjustment adjust_brightness_factor location_mode force_all_apps_standby force_background_check disable_optional_sensors disable_aod soundtrigger_mode enable_quick_doze enable_night_mode"
+
+saver_clear_adaptive() {
+    cmd power set-adaptive-power-saver-enabled false </dev/null >/dev/null 2>&1 || true
+    for _ak in $_FE_ADAPTIVE_KEYS; do
+        device_config clear_override battery_saver "${_ak}_adaptive" </dev/null >/dev/null 2>&1 || true
+        device_config delete battery_saver "${_ak}_adaptive" </dev/null >/dev/null 2>&1 || true
+    done
+}
+
+saver_apply_adaptive_daily() {
+    _qd_val="${1:-false}"
+    device_config put battery_saver advertise_is_enabled_adaptive false </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver disable_vibration_adaptive false </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver disable_animation_adaptive false </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver defer_full_backup_adaptive true </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver defer_keyvalue_backup_adaptive true </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver enable_firewall_adaptive false </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver enable_datasaver_adaptive false </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver disable_launch_boost_adaptive false </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver enable_brightness_adjustment_adaptive false </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver adjust_brightness_factor_adaptive 1.0 </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver location_mode_adaptive 4 </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver force_all_apps_standby_adaptive false </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver force_background_check_adaptive false </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver disable_optional_sensors_adaptive true </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver disable_aod_adaptive false </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver soundtrigger_mode_adaptive 1 </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver enable_quick_doze_adaptive "$_qd_val" </dev/null >/dev/null 2>&1 || true
+    device_config put battery_saver enable_night_mode_adaptive false </dev/null >/dev/null 2>&1 || true
+    cmd power set-adaptive-power-saver-enabled true </dev/null >/dev/null 2>&1
+}
+
+saver_extreme_constants_str() {
+    _qd_b="${1:-false}"
+    printf 'advertise_is_enabled=true,disable_vibration=false,disable_animation=false,defer_full_backup=true,defer_keyvalue_backup=true,enable_firewall=true,enable_datasaver=false,disable_launch_boost=true,enable_brightness_adjustment=false,adjust_brightness_factor=1.0,location_mode=2,force_all_apps_standby=true,force_background_check=true,disable_optional_sensors=true,disable_aod=true,soundtrigger_mode=2,enable_quick_doze=%s,enable_night_mode=true' "$_qd_b"
+}
+
+saver_restore_bs_const() {
+    [ -f "$SAVER_SNAP" ] || return 0
+    _obsc="$(snap_get_kv "$SAVER_SNAP" orig_bs_const)"
+    if [ "$_obsc" = "__NULL__" ] || [ -z "$_obsc" ]; then
+        settings delete global battery_saver_constants </dev/null >/dev/null 2>&1 || true
+    else
+        settings put global battery_saver_constants "$_obsc" </dev/null >/dev/null 2>&1 || true
+    fi
+}
+
+set_quick_doze_flag() {
+    _qd_en="${1:-0}"
+    if [ "$_qd_en" = "1" ]; then
+        if [ -f "$SAVER_SNAP" ] && [ "$(snap_get_kv "$SAVER_SNAP" did_low_power)" = "1" ]; then
+            settings put global battery_saver_constants "$(saver_extreme_constants_str true)" </dev/null >/dev/null 2>&1 || true
+        elif [ -f "$SAVER_SNAP" ] && [ "$(snap_get_kv "$SAVER_SNAP" did_adaptive)" = "1" ]; then
+            device_config put battery_saver enable_quick_doze_adaptive true </dev/null >/dev/null 2>&1 || true
+        else
+            cmd deviceidle force-modemanager-quickdoze true </dev/null >/dev/null 2>&1 || true
+        fi
+        [ -f "$SAVER_SNAP" ] && snap_set_kv "$SAVER_SNAP" did_quick_doze 1
+    else
+        if [ -f "$SAVER_SNAP" ] && [ "$(snap_get_kv "$SAVER_SNAP" did_low_power)" = "1" ]; then
+            settings put global battery_saver_constants "$(saver_extreme_constants_str false)" </dev/null >/dev/null 2>&1 || true
+        elif [ -f "$SAVER_SNAP" ] && [ "$(snap_get_kv "$SAVER_SNAP" did_adaptive)" = "1" ]; then
+            device_config put battery_saver enable_quick_doze_adaptive false </dev/null >/dev/null 2>&1 || true
+        else
+            cmd deviceidle force-modemanager-quickdoze false </dev/null >/dev/null 2>&1 || true
+        fi
+        [ -f "$SAVER_SNAP" ] && snap_set_kv "$SAVER_SNAP" did_quick_doze 0
+    fi
+}
+
 cmd_saver_apply() {
     ensure_runtime_files
     lvl="${1:-daily}"
@@ -2160,69 +2389,171 @@ cmd_saver_apply() {
         _bs="$(settings get global ble_scan_always_enabled 2>/dev/null | tr -d '\r\n')"
         _md="$(settings get global mobile_data_always_on 2>/dev/null | tr -d '\r\n')"
         _lp="$(settings get global low_power 2>/dev/null | tr -d '\r\n')"
+        _bc="$(settings get global battery_saver_constants 2>/dev/null | tr -d '\r\n')"
         case "$_ws" in ''|null|*[!0-9]*) _ws=1 ;; esac
         case "$_bs" in ''|null|*[!0-9]*) _bs=1 ;; esac
         case "$_md" in ''|null|*[!0-9]*) _md="$(get_conf mobile_data_always_on 0)" ;; esac
         case "$_lp" in ''|null|*[!0-9]*) _lp=0 ;; esac
+        if [ -z "$_bc" ] || [ "$_bc" = "null" ]; then _bc="__NULL__"; fi
         cat <<EOF > "$SAVER_SNAP"
 orig_wifi_scan=$_ws
 orig_ble_scan=$_bs
 orig_mobile_data=$_md
 orig_low_power=$_lp
+orig_bs_const=$_bc
 did_low_power=0
+did_bs_const=0
+did_adaptive=0
+did_quick_doze=0
+applied_level=none
 EOF
+        chmod 600 "$SAVER_SNAP" 2>/dev/null || true
     fi
-    settings put global wifi_scan_always_enabled 0 >/dev/null 2>&1
-    settings put global ble_scan_always_enabled 0 >/dev/null 2>&1
-    settings put global mobile_data_always_on 0 >/dev/null 2>&1
+    settings put global wifi_scan_always_enabled 0 </dev/null >/dev/null 2>&1
+    settings put global ble_scan_always_enabled 0 </dev/null >/dev/null 2>&1
+    settings put global mobile_data_always_on 0 </dev/null >/dev/null 2>&1
+
     if [ "$lvl" = "extreme" ]; then
-        settings put global low_power 1 >/dev/null 2>&1
-        awk -F= '$1=="did_low_power"{print "did_low_power=1";next}{print}' "$SAVER_SNAP" > "$SAVER_SNAP.tmp.$$" && mv -f "$SAVER_SNAP.tmp.$$" "$SAVER_SNAP"
-    else
-        _dlp="$(awk -F= '$1=="did_low_power"{print $2}' "$SAVER_SNAP" 2>/dev/null)"
-        _olp="$(awk -F= '$1=="orig_low_power"{print $2}' "$SAVER_SNAP" 2>/dev/null)"
-        if [ "$_dlp" = "1" ] && [ "${_olp:-0}" = "0" ]; then
-            settings put global low_power 0 >/dev/null 2>&1
-            awk -F= '$1=="did_low_power"{print "did_low_power=0";next}{print}' "$SAVER_SNAP" > "$SAVER_SNAP.tmp.$$" && mv -f "$SAVER_SNAP.tmp.$$" "$SAVER_SNAP"
+        _da="$(snap_get_kv "$SAVER_SNAP" did_adaptive)"
+        if [ "$_da" = "1" ]; then
+            saver_clear_adaptive
+            snap_set_kv "$SAVER_SNAP" did_adaptive 0
         fi
+        _dqd="$(snap_get_kv "$SAVER_SNAP" did_quick_doze)"
+        _qdb="false"
+        if [ "$_dqd" = "1" ] && ! is_screen_on_sh; then _qdb="true"; fi
+        settings put global battery_saver_constants "$(saver_extreme_constants_str "$_qdb")" </dev/null >/dev/null 2>&1
+        snap_set_kv "$SAVER_SNAP" did_bs_const 1
+        cmd power set-mode 1 </dev/null >/dev/null 2>&1 || settings put global low_power 1 </dev/null >/dev/null 2>&1
+        snap_set_kv "$SAVER_SNAP" did_low_power 1
+        snap_set_kv "$SAVER_SNAP" applied_level extreme
+    else
+        _dlp="$(snap_get_kv "$SAVER_SNAP" did_low_power)"
+        _olp="$(snap_get_kv "$SAVER_SNAP" orig_low_power)"
+        if [ "$_dlp" = "1" ]; then
+            if [ "${_olp:-0}" = "0" ]; then
+                cmd power set-mode 0 </dev/null >/dev/null 2>&1 || settings put global low_power 0 </dev/null >/dev/null 2>&1
+            fi
+            snap_set_kv "$SAVER_SNAP" did_low_power 0
+        fi
+        _dbc="$(snap_get_kv "$SAVER_SNAP" did_bs_const)"
+        if [ "$_dbc" = "1" ]; then
+            saver_restore_bs_const
+            snap_set_kv "$SAVER_SNAP" did_bs_const 0
+        fi
+        _dqd="$(snap_get_kv "$SAVER_SNAP" did_quick_doze)"
+        _qdb="false"
+        if [ "$_dqd" = "1" ] && ! is_screen_on_sh; then _qdb="true"; fi
+        if saver_apply_adaptive_daily "$_qdb"; then
+            snap_set_kv "$SAVER_SNAP" did_adaptive 1
+        fi
+        snap_set_kv "$SAVER_SNAP" applied_level daily
     fi
     printf '%s\n' "{\"ok\":true,\"level\":\"$(json_esc "$lvl")\"}"
 }
 
 cmd_saver_restore() {
     ensure_runtime_files
+    set_quick_doze_flag 0
     cmd deviceidle unforce </dev/null >/dev/null 2>&1
     if [ -f "$SAVER_SNAP" ]; then
-        _ws="$(awk -F= '$1=="orig_wifi_scan"{print $2}' "$SAVER_SNAP" 2>/dev/null)"
-        _bs="$(awk -F= '$1=="orig_ble_scan"{print $2}' "$SAVER_SNAP" 2>/dev/null)"
-        _olp="$(awk -F= '$1=="orig_low_power"{print $2}' "$SAVER_SNAP" 2>/dev/null)"
-        _dlp="$(awk -F= '$1=="did_low_power"{print $2}' "$SAVER_SNAP" 2>/dev/null)"
+        _ws="$(snap_get_kv "$SAVER_SNAP" orig_wifi_scan)"
+        _bs="$(snap_get_kv "$SAVER_SNAP" orig_ble_scan)"
+        _olp="$(snap_get_kv "$SAVER_SNAP" orig_low_power)"
+        _dlp="$(snap_get_kv "$SAVER_SNAP" did_low_power)"
+        _dbc="$(snap_get_kv "$SAVER_SNAP" did_bs_const)"
+        _da="$(snap_get_kv "$SAVER_SNAP" did_adaptive)"
         _md="$(get_conf mobile_data_always_on 0)"
-        [ -n "$_ws" ] && settings put global wifi_scan_always_enabled "$_ws" >/dev/null 2>&1
-        [ -n "$_bs" ] && settings put global ble_scan_always_enabled "$_bs" >/dev/null 2>&1
-        settings put global mobile_data_always_on "$_md" >/dev/null 2>&1
+        [ -n "$_ws" ] && settings put global wifi_scan_always_enabled "$_ws" </dev/null >/dev/null 2>&1
+        [ -n "$_bs" ] && settings put global ble_scan_always_enabled "$_bs" </dev/null >/dev/null 2>&1
+        settings put global mobile_data_always_on "$_md" </dev/null >/dev/null 2>&1
+        [ "$_da" = "1" ] && saver_clear_adaptive
         if [ "$_dlp" = "1" ]; then
-            settings put global low_power "${_olp:-0}" >/dev/null 2>&1
+            if [ "${_olp:-0}" = "1" ]; then
+                cmd power set-mode 1 </dev/null >/dev/null 2>&1 || settings put global low_power 1 </dev/null >/dev/null 2>&1
+            else
+                cmd power set-mode 0 </dev/null >/dev/null 2>&1 || settings put global low_power 0 </dev/null >/dev/null 2>&1
+            fi
         fi
+        [ "$_dbc" = "1" ] && saver_restore_bs_const
         rm -f "$SAVER_SNAP"
     fi
     echo '{"ok":true}'
 }
 
 cmd_doze_enter() {
+    if is_screen_on_sh; then
+        echo '{"ok":true,"skipped":"screen_on"}'
+        return 2
+    fi
     if is_media_playing; then
         echo '{"ok":true,"skipped":"media_playing"}'
         return 2
     fi
-    cmd deviceidle force-idle deep </dev/null >/dev/null 2>&1
-    echo '{"ok":true,"doze":"deep"}'
+    if is_tethering_active; then
+        echo '{"ok":true,"skipped":"tethering_active"}'
+        return 2
+    fi
+    if is_in_call; then
+        echo '{"ok":true,"skipped":"in_call"}'
+        return 2
+    fi
+
+    set_quick_doze_flag 1
+    sleep 0.3 2>/dev/null || sleep 1
+
+    _dout="$(cmd deviceidle force-idle deep </dev/null 2>&1)"
+    _drc=$?
+    _dst="$(cmd deviceidle get deep </dev/null 2>/dev/null | tr -d '\r\n')"
+    _dfrc="$(cmd deviceidle get force </dev/null 2>/dev/null | tr -d '\r\n')"
+
+    if [ "$_drc" -eq 0 ] && { [ "$_dst" = "IDLE" ] || [ "$_dst" = "IDLE_MAINTENANCE" ]; }; then
+        if is_screen_on_sh; then
+            set_quick_doze_flag 0
+            cmd deviceidle unforce </dev/null >/dev/null 2>&1 || true
+            echo '{"ok":true,"skipped":"screen_woke"}'
+            return 2
+        fi
+        printf '{"ok":true,"doze":"deep","state":"%s","force":"%s"}\n' "$(json_esc "$_dst")" "$(json_esc "$_dfrc")"
+        return 0
+    fi
+
+    set_quick_doze_flag 0
+    cmd deviceidle unforce </dev/null >/dev/null 2>&1 || true
+    if printf '%s' "$_dout" | grep -qi "not enabled"; then
+        _reason="deep_disabled"
+    elif [ "$_dst" = "QUICK_DOZE_DELAY" ] || [ "$_dst" = "INACTIVE" ]; then
+        _reason="upcoming_alarm_or_blocked"
+    else
+        _reason="force_idle_failed"
+    fi
+    printf '{"ok":false,"skipped":"%s","state":"%s"}\n' "$_reason" "$(json_esc "$_dst")"
+    return 3
+}
+
+cmd_doze_exit() {
+    set_quick_doze_flag 0
+    cmd deviceidle unforce </dev/null >/dev/null 2>&1 || true
+    echo '{"ok":true,"doze":"active"}'
 }
 
 cmd_sleep_enter() {
     ensure_runtime_files
     radios="${1:-0}"
+    if is_screen_on_sh; then
+        echo '{"ok":true,"skipped":"screen_on"}'
+        return 2
+    fi
     if is_media_playing; then
         echo '{"ok":true,"skipped":"media_playing"}'
+        return 2
+    fi
+    if is_tethering_active; then
+        echo '{"ok":true,"skipped":"tethering_active"}'
+        return 2
+    fi
+    if is_in_call; then
+        echo '{"ok":true,"skipped":"in_call"}'
         return 2
     fi
     if [ ! -f "$SLEEP_SNAP" ]; then
@@ -2239,37 +2570,40 @@ did_bt=0
 EOF
         chmod 600 "$SLEEP_SNAP" 2>/dev/null || true
     fi
-    cmd deviceidle force-idle deep </dev/null >/dev/null 2>&1
+    set_quick_doze_flag 1
+    sleep 0.3 2>/dev/null || sleep 1
+    cmd deviceidle force-idle deep </dev/null >/dev/null 2>&1 || true
+    _sdst="$(cmd deviceidle get deep </dev/null 2>/dev/null | tr -d '\r\n')"
+    if [ "$_sdst" != "IDLE" ] && [ "$_sdst" != "IDLE_MAINTENANCE" ]; then
+        set_quick_doze_flag 0
+        cmd deviceidle unforce </dev/null >/dev/null 2>&1 || true
+    fi
     _dw=0; _db=0
     if [ "$radios" = "1" ]; then
-        _ow="$(awk -F= '$1=="orig_wifi"{print $2}' "$SLEEP_SNAP" 2>/dev/null)"
-        _ob="$(awk -F= '$1=="orig_bt"{print $2}' "$SLEEP_SNAP" 2>/dev/null)"
+        _ow="$(snap_get_kv "$SLEEP_SNAP" orig_wifi)"
+        _ob="$(snap_get_kv "$SLEEP_SNAP" orig_bt)"
         if [ "$_ow" = "1" ]; then
             (cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 || svc wifi disable >/dev/null 2>&1) && _dw=1
         fi
         if [ "$_ob" = "1" ]; then
             (cmd bluetooth_manager disable >/dev/null 2>&1 || svc bluetooth disable >/dev/null 2>&1) && _db=1
         fi
-        if [ "$_dw" = "1" ] || [ "$_db" = "1" ]; then
-            awk -F= -v dw="$_dw" -v db="$_db" '
-                $1=="did_wifi" && dw=="1" {print "did_wifi=1"; next}
-                $1=="did_bt"   && db=="1" {print "did_bt=1";   next}
-                {print}
-            ' "$SLEEP_SNAP" > "$SLEEP_SNAP.tmp.$$" && mv -f "$SLEEP_SNAP.tmp.$$" "$SLEEP_SNAP"
-        fi
+        [ "$_dw" = "1" ] && snap_set_kv "$SLEEP_SNAP" did_wifi 1
+        [ "$_db" = "1" ] && snap_set_kv "$SLEEP_SNAP" did_bt 1
     fi
-    echo "{\"ok\":true,\"sleep\":1,\"radios\":$radios,\"did_wifi\":$_dw,\"did_bt\":$_db}"
+    echo "{\"ok\":true,\"sleep\":1,\"radios\":$radios,\"did_wifi\":$_dw,\"did_bt\":$_db,\"doze\":\"$(json_esc "$_sdst")\"}"
 }
 
 cmd_sleep_exit() {
     ensure_runtime_files
-    cmd deviceidle unforce </dev/null >/dev/null 2>&1
+    set_quick_doze_flag 0
+    cmd deviceidle unforce </dev/null >/dev/null 2>&1 || true
     _rw=0; _rb=0
     if [ -f "$SLEEP_SNAP" ]; then
-        _ow="$(awk -F= '$1=="orig_wifi"{print $2}' "$SLEEP_SNAP" 2>/dev/null)"
-        _ob="$(awk -F= '$1=="orig_bt"{print $2}' "$SLEEP_SNAP" 2>/dev/null)"
-        _dw="$(awk -F= '$1=="did_wifi"{print $2}' "$SLEEP_SNAP" 2>/dev/null)"
-        _db="$(awk -F= '$1=="did_bt"{print $2}' "$SLEEP_SNAP" 2>/dev/null)"
+        _ow="$(snap_get_kv "$SLEEP_SNAP" orig_wifi)"
+        _ob="$(snap_get_kv "$SLEEP_SNAP" orig_bt)"
+        _dw="$(snap_get_kv "$SLEEP_SNAP" did_wifi)"
+        _db="$(snap_get_kv "$SLEEP_SNAP" did_bt)"
         if [ "$_dw" = "1" ] && [ "$_ow" = "1" ]; then
             (cmd wifi set-wifi-enabled enabled >/dev/null 2>&1 || svc wifi enable >/dev/null 2>&1) && _rw=1
         fi
@@ -3537,7 +3871,7 @@ cmd_export_config() {
     cat <<EOF > "$out.tmp"
 {
   "flow_engine_backup": true,
-  "version": "v2.5.3",
+  "version": "v2.5.4",
   "exported_at": $now_ts,
   "config": $cfg_json,
   "gamelist": $glist_json,
@@ -3672,7 +4006,7 @@ cmd_import_config() {
                     v="${kv#*=}"
                     ok=0
                     case "$k" in
-                        bypass_charging|charge_limit_enabled|charge_temp_limit_enabled|auto_bypass_game|bypass_notify|charge_full_notify|charge_limit_notify|bypass_auto_off_unplug|temp_warn_enabled|game_booster_enabled|game_auto_dnd|game_lock_brightness|mobile_data_always_on|disable_blurs|auto_restrict_bg|app_freezer|battery_saver_enabled|battery_saver_auto_enabled|battery_saver_agg_doze|hibernator_enabled|hibernator_skip_media|auto_sleep_enabled|auto_sleep_radios|recycle_bin_enabled|clean_sched_enabled|firewall_enabled|adblock_enabled)
+                        bypass_charging|charge_limit_enabled|charge_temp_limit_enabled|auto_bypass_game|bypass_notify|charge_full_notify|charge_limit_notify|bypass_auto_off_unplug|temp_warn_enabled|game_booster_enabled|game_auto_dnd|game_lock_brightness|game_thermal_unlock|game_net_boost|mobile_data_always_on|disable_blurs|auto_restrict_bg|app_freezer|battery_saver_enabled|battery_saver_auto_enabled|battery_saver_agg_doze|hibernator_enabled|hibernator_skip_media|auto_sleep_enabled|auto_sleep_radios|recycle_bin_enabled|clean_sched_enabled|f2fs_idle_gc_enabled|firewall_enabled|adblock_enabled)
                             [ "$v" = "0" ] || [ "$v" = "1" ] && ok=1 ;;
                         clean_sched_days)
                             is_uint_range "$v" 1 30 && ok=1 ;;
@@ -4692,6 +5026,122 @@ cmd_appctrl_debloat() {
     fi
 }
 
+GAME_NET_SNAP="$RT_DIR/game_net_snap.conf"
+
+cmd_game_net_enter() {
+    uid="$1"
+    is_uint_range "$uid" 10000 999999999 || { printf '%s\n' '{"ok":false,"err":"invalid_uid"}'; return 1; }
+    mkdir -p "$RT_DIR" 2>/dev/null
+
+    for _ipt in /system/bin/iptables /system/bin/ip6tables; do
+        [ -x "$_ipt" ] || continue
+        "$_ipt" -w 2 -t mangle -N flow_game_net 2>/dev/null || true
+        "$_ipt" -w 2 -t mangle -F flow_game_net 2>/dev/null || true
+        "$_ipt" -w 2 -t mangle -C OUTPUT -j flow_game_net 2>/dev/null || \
+            "$_ipt" -w 2 -t mangle -I OUTPUT 1 -j flow_game_net 2>/dev/null || true
+        "$_ipt" -w 2 -t mangle -A flow_game_net -m owner --uid-owner "$uid" -j DSCP --set-dscp-class EF 2>/dev/null || \
+            "$_ipt" -w 2 -t mangle -A flow_game_net -m owner --uid-owner "$uid" -j DSCP --set-dscp 46 2>/dev/null || true
+    done
+
+    if [ ! -f "$GAME_NET_SNAP" ]; then
+        _tmp_snap="$GAME_NET_SNAP.tmp.$$"
+        : > "$_tmp_snap" 2>/dev/null || { printf '%s\n' '{"ok":false,"err":"snap_write"}'; return 1; }
+        chmod 0644 "$_tmp_snap" 2>/dev/null || true
+
+        if command -v tc >/dev/null 2>&1; then
+            for _ndev in wlan0 rmnet_ipa0; do
+                [ -d "/sys/class/net/$_ndev" ] || continue
+                tc qdisc show dev "$_ndev" 2>/dev/null | awk -v d="$_ndev" '
+                    $1=="qdisc" && $2=="fq_codel" {
+                        sc=""; q="1514"; t="5ms"; iv="100ms"
+                        for (i=4; i<=NF; i++) {
+                            if ($i=="parent" && $(i+1) ~ /^[1-9a-fA-F][0-9a-fA-F]*:[0-9a-fA-F]+$/) sc="parent " $(i+1)
+                            else if ($i=="root" && sc=="") sc="root"
+                            else if ($i=="quantum" && i+1<=NF) q=$(i+1)
+                            else if ($i=="target" && i+1<=NF) t=$(i+1)
+                            else if ($i=="interval" && i+1<=NF) iv=$(i+1)
+                        }
+                        if (sc!="") printf "TC|%s|%s|%s|%s|%s\n", d, sc, q, t, iv
+                    }' >> "$_tmp_snap"
+            done
+        fi
+
+        if [ "${CPU_CORE_COUNT:-8}" -ge 4 ] && [ -r /proc/interrupts ]; then
+            for _irq in $(awk '/(^|[^a-zA-Z0-9_])ipa([^a-zA-Z0-9_]|$)|WLAN_CE/ {
+                gsub(/:/, "", $1); if ($1 ~ /^[0-9]+$/) print $1
+            }' /proc/interrupts 2>/dev/null); do
+                if [ -r "/proc/irq/$_irq/smp_affinity" ] && [ -w "/proc/irq/$_irq/smp_affinity" ]; then
+                    _orig="$(tr -d ' \t\r\n' < "/proc/irq/$_irq/smp_affinity" 2>/dev/null)"
+                    [ -n "$_orig" ] && printf 'IRQ|%s|%s\n' "$_irq" "$_orig" >> "$_tmp_snap"
+                fi
+            done
+        fi
+
+        if cmd wifi force-low-latency-mode enabled >/dev/null 2>&1; then
+            printf 'WIFI_LL|1\n' >> "$_tmp_snap"
+        fi
+
+        mv -f "$_tmp_snap" "$GAME_NET_SNAP" 2>/dev/null || rm -f "$_tmp_snap"
+    fi
+
+    if [ -r "$GAME_NET_SNAP" ]; then
+        while IFS='|' read -r kind a b c d e; do
+            case "$kind" in
+                TC)
+                    [ -d "/sys/class/net/$a" ] || continue
+                    if [ "$b" = "root" ]; then
+                        tc qdisc replace dev "$a" root fq_codel quantum 300 target 3ms interval 50ms ecn >/dev/null 2>&1 || true
+                    else
+                        _par="${b#parent }"
+                        tc qdisc replace dev "$a" parent "$_par" fq_codel quantum 300 target 3ms interval 50ms ecn >/dev/null 2>&1 || true
+                    fi
+                    ;;
+                IRQ)
+                    [ -w "/proc/irq/$a/smp_affinity" ] && printf '0f\n' > "/proc/irq/$a/smp_affinity" 2>/dev/null || true
+                    ;;
+            esac
+        done < "$GAME_NET_SNAP"
+    fi
+
+    printf '%s\n' '{"ok":true}'
+}
+
+cmd_game_net_exit() {
+    for _ipt in /system/bin/iptables /system/bin/ip6tables; do
+        [ -x "$_ipt" ] || continue
+        while "$_ipt" -w 2 -t mangle -D OUTPUT -j flow_game_net 2>/dev/null; do :; done
+        "$_ipt" -w 2 -t mangle -F flow_game_net 2>/dev/null || true
+        "$_ipt" -w 2 -t mangle -X flow_game_net 2>/dev/null || true
+    done
+
+    if [ -r "$GAME_NET_SNAP" ]; then
+        while IFS='|' read -r kind a b c d e; do
+            case "$kind" in
+                TC)
+                    [ -d "/sys/class/net/$a" ] || continue
+                    if [ "$b" = "root" ]; then
+                        tc qdisc replace dev "$a" root fq_codel quantum "$c" target "$d" interval "$e" ecn >/dev/null 2>&1 || \
+                        tc qdisc replace dev "$a" root fq_codel quantum "$c" target "$d" interval "$e" >/dev/null 2>&1 || true
+                    else
+                        _par="${b#parent }"
+                        tc qdisc replace dev "$a" parent "$_par" fq_codel quantum "$c" target "$d" interval "$e" ecn >/dev/null 2>&1 || \
+                        tc qdisc replace dev "$a" parent "$_par" fq_codel quantum "$c" target "$d" interval "$e" >/dev/null 2>&1 || true
+                    fi
+                    ;;
+                IRQ)
+                    [ -w "/proc/irq/$a/smp_affinity" ] && printf '%s\n' "$b" > "/proc/irq/$a/smp_affinity" 2>/dev/null || true
+                    ;;
+                WIFI_LL)
+                    cmd wifi force-low-latency-mode disabled >/dev/null 2>&1 || true
+                    ;;
+            esac
+        done < "$GAME_NET_SNAP"
+        rm -f "$GAME_NET_SNAP"
+    fi
+
+    printf '%s\n' '{"ok":true}'
+}
+
 case "$1" in
     init|status)         cmd_status ;;
     battery_details)     cmd_battery_details ;;
@@ -4714,9 +5164,12 @@ case "$1" in
     game_toggle)         cmd_game_toggle "$2" "$3" ;;
     game_profile)        cmd_game_profile "$2" "$3" ;;
     game_downscale)      cmd_game_downscale "$2" "$3" ;;
+    game_net_enter)      cmd_game_net_enter "$2" ;;
+    game_net_exit)       cmd_game_net_exit ;;
     saver_apply)         cmd_saver_apply "$2" ;;
     saver_restore)       cmd_saver_restore ;;
     doze_enter)          cmd_doze_enter ;;
+    doze_exit)           cmd_doze_exit ;;
     sleep_enter)         cmd_sleep_enter "$2" ;;
     sleep_exit)          cmd_sleep_exit ;;
     hibernate_state)     cmd_hibernate_state "$2" ;;

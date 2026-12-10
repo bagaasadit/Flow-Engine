@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/system_properties.h>
+#include <sys/timerfd.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -27,7 +28,11 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FLOW_ENGINE_VERSION "v2.5.3"
+#ifndef CLOCK_BOOTTIME_ALARM
+#define CLOCK_BOOTTIME_ALARM 9
+#endif
+
+#define FLOW_ENGINE_VERSION "v2.5.4"
 #define APP_LABELS_PATH "/data/adb/flow_engine/run/app_labels.json"
 #define APP_ICONS_DIR "/data/adb/flow_engine/run/icons"
 #define THUMBS_DIR "/data/adb/flow_engine/run/thumbs"
@@ -54,10 +59,14 @@
 #define PID_PATH "/data/adb/flow_engine/run/flow_engined.pid"
 #define ROOT_MGR_CACHE_PATH "/data/adb/flow_engine/run/root_mgr.cache"
 #define SLEEP_SNAP_PATH "/data/adb/flow_engine/run/sleep_snap.conf"
+#define SAVER_SNAP_PATH "/data/adb/flow_engine/run/saver_snap.conf"
 #define WEBUI_OPEN_PATH "/dev/.flow_engine_rt/webui_open"
 #define PENDING_OV_PATH "/data/adb/flow_engine/run/pending_overlay"
 #define BYPASS_LOCK_PATH "/data/adb/flow_engine/run/bypass_test.lock"
 #define FULL_ONCE_PATH "/data/adb/flow_engine/run/charge_full_once"
+#define THERMAL_PAUSED_PATH "/dev/.flow_engine_rt/thermal_paused"
+#define GAME_NET_SNAP_PATH "/dev/.flow_engine_rt/game_net_snap.conf"
+#define F2FS_GC_LAST_PATH "/data/adb/flow_engine/run/f2fs_gc_last.txt"
 #define CTL_BIN_PATH "/data/adb/modules/flow_engine/bin/flow_ctl.sh"
 #define LIVE_JSON_PATH "/dev/.flow_engine_rt/live.json"
 #define LIVE_JSON_TMP "/dev/.flow_engine_rt/live.json.tmp"
@@ -140,6 +149,7 @@ static pthread_mutex_t g_ipc_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_ctl_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_heavy_ctl_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_clean_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_f2fs_gc_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_cache_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_screen_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_meta_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -147,6 +157,7 @@ static pthread_mutex_t g_dirsz_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_trash_mu = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_cfg_recycle_bin = 1;
 static int g_clean_busy = 0;
+static int g_f2fs_gc_busy = 0;
 static int g_media_inflight = 0;
 static unsigned long g_cfg_reload_req_seq = 0;
 static unsigned long g_cfg_reload_done_seq = 0;
@@ -343,6 +354,36 @@ static double timespec_diff_sec(const struct timespec *a, const struct timespec 
     return (double)(a->tv_sec - b->tv_sec) + (double)(a->tv_nsec - b->tv_nsec) / 1e9;
 }
 
+static int64_t get_boottime_sec(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) {
+        return (int64_t)ts.tv_sec;
+    }
+    return (int64_t)time(NULL);
+}
+
+static void arm_alarm_timerfd(int tfd, int64_t target_boot_sec, int64_t *last_target) {
+    if (tfd < 0) return;
+    if (target_boot_sec <= 0) {
+        if (*last_target != 0) {
+            struct itimerspec its;
+            memset(&its, 0, sizeof(its));
+            timerfd_settime(tfd, 0, &its, NULL);
+            *last_target = 0;
+        }
+        return;
+    }
+    int64_t min_target = get_boottime_sec() + 1;
+    if (target_boot_sec < min_target) target_boot_sec = min_target;
+    if (*last_target == target_boot_sec) return;
+    struct itimerspec its;
+    memset(&its, 0, sizeof(its));
+    its.it_value.tv_sec = (time_t)target_boot_sec;
+    if (timerfd_settime(tfd, TFD_TIMER_ABSTIME, &its, NULL) == 0) {
+        *last_target = target_boot_sec;
+    }
+}
+
 /* Fork + execv with isolated process group and bounded timeout; kills whole process group on expiry. */
 static int run_exec_capture_timeout(const char *path, char *const argv[], DynBuf *out_buf, int timeout_sec) {
     int pfd[2] = {-1, -1};
@@ -531,6 +572,8 @@ typedef struct {
     char big_label[48];
     char bg_cpuset_game[24];
     unsigned int big_cpu_mask;
+    int cpu_core_count;
+    char cpu_topo[48];
 
     int gpu_available;
     char gpu_backend[16];
@@ -585,6 +628,7 @@ typedef struct {
     char uclamp_top_min[128];
     char uclamp_top_lat[128];
     char uclamp_bg_max[128];
+    char uclamp_sysbg_max[128];
     char cpuset_bg_cpus[128];
     char top_app_procs[128];
 
@@ -592,12 +636,100 @@ typedef struct {
     int has_sched_lib;
     int has_ddr_l3;
 
+    char thermal_svc[48];
+    int f2fs_available;
+    char f2fs_sysfs_dir[128];
+
     int kcal_available;
     int rro_available;
     int game_mode_supported;
     int game_downscale_supported;
     int soft_hib_native;
 } HwCaps;
+
+typedef struct {
+    int load_pct;
+    int core_count;
+    long core_mhz[16];
+    unsigned long long prev_total;
+    unsigned long long prev_idle;
+    int has_prev;
+} CpuLiveStats;
+
+static void probe_f2fs(HwCaps *hc) {
+    if (!hc) return;
+    hc->f2fs_available = 0;
+    hc->f2fs_sysfs_dir[0] = '\0';
+    FILE *f = fopen("/proc/mounts", "r");
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        char dev[256], mnt[256], fstype[64];
+        if (sscanf(line, "%255s %255s %63s", dev, mnt, fstype) != 3) continue;
+        if (strcmp(mnt, "/data") != 0 || strcmp(fstype, "f2fs") != 0) continue;
+        char resolved[PATH_MAX] = {0};
+        if (realpath(dev, resolved) == NULL) {
+            snprintf(resolved, sizeof(resolved), "%s", dev);
+        }
+        const char *slash = strrchr(resolved, '/');
+        const char *base = slash ? (slash + 1) : resolved;
+        if (!base[0]) continue;
+        char sdir[128], gc_path[160];
+        snprintf(sdir, sizeof(sdir), "/sys/fs/f2fs/%.100s", base);
+        snprintf(gc_path, sizeof(gc_path), "%s/gc_urgent", sdir);
+        if (access(gc_path, W_OK) == 0) {
+            hc->f2fs_available = 1;
+            snprintf(hc->f2fs_sysfs_dir, sizeof(hc->f2fs_sysfs_dir), "%s", sdir);
+            break;
+        }
+    }
+    fclose(f);
+}
+
+static void read_cpu_live_stats(CpuLiveStats *cpu, const HwCaps *hc) {
+    if (!cpu) return;
+    int cnt = (hc && hc->cpu_core_count > 0 && hc->cpu_core_count <= 16) ? hc->cpu_core_count : 8;
+    cpu->core_count = cnt;
+
+    FILE *sf = fopen("/proc/stat", "r");
+    if (sf) {
+        char line[256];
+        if (fgets(line, sizeof(line), sf)) {
+            unsigned long long u = 0, n = 0, s = 0, id = 0, io = 0, irq = 0, sirq = 0, st = 0;
+            int nf = sscanf(line, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+                            &u, &n, &s, &id, &io, &irq, &sirq, &st);
+            if (nf >= 4) {
+                unsigned long long tot = u + n + s + id + io + irq + sirq + st;
+                unsigned long long idl = id + io;
+                if (cpu->has_prev && tot > cpu->prev_total) {
+                    unsigned long long dt = tot - cpu->prev_total;
+                    unsigned long long di = (idl >= cpu->prev_idle) ? (idl - cpu->prev_idle) : 0;
+                    if (di > dt) di = dt;
+                    int pct = (int)(((dt - di) * 100ULL + dt / 2ULL) / dt);
+                    if (pct < 0) pct = 0;
+                    if (pct > 100) pct = 100;
+                    cpu->load_pct = pct;
+                }
+                cpu->prev_total = tot;
+                cpu->prev_idle = idl;
+                cpu->has_prev = 1;
+            }
+        }
+        fclose(sf);
+    }
+
+    for (int i = 0; i < cnt; i++) {
+        char onp[96], fp[96];
+        snprintf(onp, sizeof(onp), "/sys/devices/system/cpu/cpu%d/online", i);
+        if (read_file_long(onp, 1) == 0) {
+            cpu->core_mhz[i] = 0;
+            continue;
+        }
+        snprintf(fp, sizeof(fp), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", i);
+        long khz = read_file_long(fp, 0);
+        cpu->core_mhz[i] = (khz > 0) ? (khz / 1000) : 0;
+    }
+}
 
 static int parse_opps(const char *str, long *opps, int max_opps) {
     if (!str || !str[0]) return 0;
@@ -1309,14 +1441,63 @@ static void init_hw_caps(HwCaps *hc) {
     static const char *const umin_c[] = {"/dev/cpuctl/top-app/cpu.uclamp.min", "/sys/fs/cgroup/top-app/cpu.uclamp.min"};
     static const char *const ulat_c[] = {"/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive", "/sys/fs/cgroup/top-app/cpu.uclamp.latency_sensitive"};
     static const char *const ubg_c[]  = {"/dev/cpuctl/background/cpu.uclamp.max", "/sys/fs/cgroup/background/cpu.uclamp.max"};
+    static const char *const usbg_c[] = {"/dev/cpuctl/system-background/cpu.uclamp.max", "/sys/fs/cgroup/system-background/cpu.uclamp.max"};
     static const char *const cbg_c[]  = {"/dev/cpuset/background/cpus", "/sys/fs/cgroup/background/cpus"};
     static const char *const tap_c[]  = {"/dev/cpuset/top-app/cgroup.procs", "/sys/fs/cgroup/top-app/cgroup.procs"};
     pick_first_writable(umin_c, 2, hc->uclamp_top_min, sizeof(hc->uclamp_top_min));
     pick_first_writable(ulat_c, 2, hc->uclamp_top_lat, sizeof(hc->uclamp_top_lat));
     pick_first_writable(ubg_c, 2, hc->uclamp_bg_max, sizeof(hc->uclamp_bg_max));
+    pick_first_writable(usbg_c, 2, hc->uclamp_sysbg_max, sizeof(hc->uclamp_sysbg_max));
     pick_first_writable(cbg_c, 2, hc->cpuset_bg_cpus, sizeof(hc->cpuset_bg_cpus));
     snprintf(hc->top_app_procs, sizeof(hc->top_app_procs), "%s",
              (access(tap_c[0], R_OK) == 0) ? tap_c[0] : tap_c[1]);
+
+    int total_cores = 0;
+    for (int i = 0; i < 16; i++) {
+        char cp[64];
+        snprintf(cp, sizeof(cp), "/sys/devices/system/cpu/cpu%d", i);
+        if (access(cp, F_OK) == 0) total_cores = i + 1;
+        else break;
+    }
+    if (total_cores <= 0) total_cores = 8;
+    hc->cpu_core_count = total_cores;
+
+    char topo_cores[24] = {0};
+    if (hc->cluster_count > 0) {
+        size_t pos = 0;
+        for (int k = 0; k < hc->cluster_count && pos + 6 < sizeof(topo_cores); k++) {
+            unsigned int cm = parse_cpu_list_mask(hc->clusters[k].cpus_str);
+            int ccnt = 0;
+            for (int c = 0; c < 16; c++) {
+                if (cm & (1U << (unsigned)c)) ccnt++;
+            }
+            if (ccnt > 0) {
+                pos += (size_t)snprintf(topo_cores + pos, sizeof(topo_cores) - pos,
+                                        "%s%d", (pos > 0) ? "+" : "", ccnt);
+            }
+        }
+    }
+    if (!topo_cores[0]) snprintf(topo_cores, sizeof(topo_cores), "%d", total_cores);
+    char soc_model[64] = {0};
+    get_prop_str("ro.soc.model", soc_model, sizeof(soc_model), "");
+    if (!soc_model[0]) get_prop_str("ro.hardware.chipname", soc_model, sizeof(soc_model), "");
+    if (soc_model[0]) {
+        snprintf(hc->cpu_topo, sizeof(hc->cpu_topo), "%.20s \xE2\x80\xA2 %.20s", soc_model, topo_cores);
+    } else {
+        snprintf(hc->cpu_topo, sizeof(hc->cpu_topo), "%.40s", topo_cores);
+    }
+
+    static const char *const th_svcs[] = {"thermal-engine", "vendor.thermal-engine", "mi_thermald"};
+    for (size_t i = 0; i < sizeof(th_svcs) / sizeof(th_svcs[0]); i++) {
+        char pk[96], pv[PROP_VALUE_MAX];
+        snprintf(pk, sizeof(pk), "init.svc.%s", th_svcs[i]);
+        get_prop_str(pk, pv, sizeof(pv), "");
+        if (pv[0]) {
+            snprintf(hc->thermal_svc, sizeof(hc->thermal_svc), "%s", th_svcs[i]);
+            break;
+        }
+    }
+    probe_f2fs(hc);
 
     if (access(SCHED_UPMIG, W_OK) == 0 && access(SCHED_DNMIG, W_OK) == 0) {
         char mb[64] = {0};
@@ -1356,6 +1537,7 @@ static void write_hw_caps_env(const HwCaps *hc) {
     const ClusterInfo *cb = (hc->cluster_count > 1 && hc->big_idx != hc->little_idx)
                                 ? &hc->clusters[hc->big_idx] : NULL;
     char s_dev[64], s_llbl[48], s_blbl[48], s_glbl[48], s_hla[128], s_ime[128], s_csw[64];
+    char s_thsvc[48], s_f2fs[128];
     env_safe_copy(hc->device, s_dev, sizeof(s_dev));
     env_safe_copy(hc->little_label, s_llbl, sizeof(s_llbl));
     env_safe_copy(hc->big_label, s_blbl, sizeof(s_blbl));
@@ -1363,12 +1545,14 @@ static void write_hw_caps_env(const HwCaps *hc) {
     env_safe_copy(hc->home_launcher, s_hla, sizeof(s_hla));
     env_safe_copy(hc->ime_pkg, s_ime, sizeof(s_ime));
     env_safe_copy(hc->chg_sw_label, s_csw, sizeof(s_csw));
+    env_safe_copy(hc->thermal_svc, s_thsvc, sizeof(s_thsvc));
+    env_safe_copy(hc->f2fs_sysfs_dir, s_f2fs, sizeof(s_f2fs));
 
     const char *cur_mode_str = (hc->cur_limit_mode == 1) ? "qcom_restrict"
                                : ((hc->cur_limit_mode == 2) ? "sysfs_fcc" : "none");
     fprintf(f,
             "DEVICE_NAME='%s'\nIS_MIATOLL=%d\nIS_FLOW_KERNEL=%d\nSDK_INT=%d\nMEM_TOTAL_MB=%ld\n"
-            "CPU_CLUSTERS=%d\nCPU_LITTLE_DIR='%s'\nCPU_BIG_DIR='%s'\n"
+            "CPU_CLUSTERS=%d\nCPU_CORE_COUNT=%d\nCPU_LITTLE_DIR='%s'\nCPU_BIG_DIR='%s'\n"
             "CPU_LITTLE_LABEL='%s'\nCPU_BIG_LABEL='%s'\n"
             "GPU_AVAILABLE=%d\nGPU_BACKEND='%s'\nGPU_LABEL='%s'\n"
             "GPU_GOV_PATH='%s'\nGPU_MIN_PATH='%s'\nGPU_MAX_PATH='%s'\nGPU_CUR_PATH='%s'\nGPU_FREQ_DIV=%ld\nHAS_KGSL_KNOBS=%d\n"
@@ -1377,10 +1561,11 @@ static void write_hw_caps_env(const HwCaps *hc) {
             "CHG_SW_PATH='%s'\nCHG_SW_EN='%s'\nCHG_SW_DIS='%s'\nCHG_SW_LABEL='%s'\nBYPASS_SUPPORTED=%d\n"
             "CUR_MAX_PATH='%s'\nCUR_EN_PATH='%s'\nCUR_LIMIT_MODE='%s'\nCUR_LIMIT_SUPPORTED=%d\nSTOCK_CHARGE_MAX_UA=%ld\n"
             "CUR_INVERT=%d\nCUR_DIV=%ld\nCPUSET_BG_CPUS='%s'\nTOP_APP_PROCS='%s'\n"
+            "THERMAL_SVC='%s'\nF2FS_AVAILABLE=%d\nF2FS_SYSFS_DIR='%s'\n"
             "KCAL_AVAILABLE=%d\nRRO_AVAILABLE=%d\nHOME_LAUNCHER='%s'\nIME_PKG='%s'\n"
             "GAME_MODE_SUPPORTED=%d\nGAME_DOWNSCALE_SUPPORTED=%d\nSOFT_HIB_NATIVE=%d\n",
             s_dev, hc->is_miatoll, hc->is_flow_kernel, hc->sdk_int, hc->mem_total_mb,
-            hc->cluster_count, cl ? cl->dir : "", cb ? cb->dir : "",
+            hc->cluster_count, hc->cpu_core_count, cl ? cl->dir : "", cb ? cb->dir : "",
             s_llbl, s_blbl,
             hc->gpu_available, hc->gpu_backend, s_glbl,
             hc->gpu_gov_path, hc->gpu_min_path, hc->gpu_max_path, hc->gpu_cur_path, hc->gpu_freq_div, hc->has_kgsl_knobs,
@@ -1389,6 +1574,7 @@ static void write_hw_caps_env(const HwCaps *hc) {
             hc->chg_sw_path, hc->chg_sw_en, hc->chg_sw_dis, s_csw, hc->bypass_supported,
             hc->cur_max_path, hc->cur_en_path, cur_mode_str, hc->cur_limit_supported, hc->stock_charge_max_ua,
             hc->current_invert, hc->current_div, hc->cpuset_bg_cpus, hc->top_app_procs,
+            s_thsvc, hc->f2fs_available, s_f2fs,
             hc->kcal_available, hc->rro_available, s_hla, s_ime,
             hc->game_mode_supported, hc->game_downscale_supported, hc->soft_hib_native);
     fclose(f);
@@ -1497,6 +1683,8 @@ typedef struct {
     char game_mode_level[32];
     int game_auto_dnd;
     int game_lock_brightness;
+    int game_thermal_unlock;
+    int game_net_boost;
 
     char kernel_profile[32];
     char kcal_preset[32];
@@ -1527,6 +1715,7 @@ typedef struct {
     int recycle_bin_enabled;
     int clean_sched_enabled;
     int clean_sched_days;
+    int f2fs_idle_gc_enabled;
     int firewall_enabled;
     int adblock_enabled;
     time_t mtime;
@@ -1571,11 +1760,14 @@ static void init_default_config(FlowConfig *c) {
     c->recycle_bin_enabled = 1;
     c->clean_sched_enabled = 0;
     c->clean_sched_days = 7;
+    c->f2fs_idle_gc_enabled = 0;
     c->firewall_enabled = 0;
     c->adblock_enabled = 0;
     snprintf(c->game_mode_level, sizeof(c->game_mode_level), "balanced_plus");
     c->game_auto_dnd = 0;
     c->game_lock_brightness = 1;
+    c->game_thermal_unlock = 0;
+    c->game_net_boost = 1;
     snprintf(c->kernel_profile, sizeof(c->kernel_profile), "flow_default");
     snprintf(c->kcal_preset, sizeof(c->kcal_preset), "stock");
     c->mobile_data_always_on = 1;
@@ -1681,6 +1873,8 @@ static int maybe_reload_config(FlowConfig *c, int force) {
         else if (strcmp(k, "game_mode_level") == 0) normalize_game_profile(v, c->game_mode_level, sizeof(c->game_mode_level), "balanced_plus");
         else if (strcmp(k, "game_auto_dnd") == 0) c->game_auto_dnd = atoi(v) != 0;
         else if (strcmp(k, "game_lock_brightness") == 0) c->game_lock_brightness = atoi(v) != 0;
+        else if (strcmp(k, "game_thermal_unlock") == 0) c->game_thermal_unlock = atoi(v) != 0;
+        else if (strcmp(k, "game_net_boost") == 0) c->game_net_boost = atoi(v) != 0;
         else if (strcmp(k, "kernel_profile") == 0) snprintf(c->kernel_profile, sizeof(c->kernel_profile), "%.31s", v);
         else if (strcmp(k, "kcal_preset") == 0) snprintf(c->kcal_preset, sizeof(c->kcal_preset), "%.31s", v);
         else if (strcmp(k, "mobile_data_always_on") == 0) c->mobile_data_always_on = atoi(v) != 0;
@@ -1709,6 +1903,7 @@ static int maybe_reload_config(FlowConfig *c, int force) {
             int d = atoi(v);
             c->clean_sched_days = (d >= 1 && d <= 30) ? d : 7;
         }
+        else if (strcmp(k, "f2fs_idle_gc_enabled") == 0) c->f2fs_idle_gc_enabled = atoi(v) != 0;
         else if (strcmp(k, "firewall_enabled") == 0) c->firewall_enabled = atoi(v) != 0;
         else if (strcmp(k, "adblock_enabled") == 0) c->adblock_enabled = atoi(v) != 0;
     }
@@ -2057,6 +2252,9 @@ static void load_cycle_state(CycleState *cs, const BatteryInfo *b) {
 
     FILE *f = fopen(CYCLE_STATE_PATH, "r");
     if (!f) return;
+    int loaded_plugged = -1;
+    int loaded_plug_start = -1;
+    int loaded_peak_plug = -1;
     char k[64], v[64];
     while (fscanf(f, "%63[^=]=%63s\n", k, v) == 2) {
         if (strcmp(k, "start_ts") == 0) cs->start_ts = (time_t)atoll(v);
@@ -2076,8 +2274,18 @@ static void load_cycle_state(CycleState *cs, const BatteryInfo *b) {
         else if (strcmp(k, "deep_uah") == 0) cs->deep_uah = parse_finite_double(v, 0.0);
         else if (strcmp(k, "deep_meas_sec") == 0) cs->deep_meas_sec = parse_finite_double(v, 0.0);
         else if (strcmp(k, "off_since_uah_sec") == 0) cs->off_since_uah_sec = parse_finite_double(v, 0.0);
+        else if (strcmp(k, "was_plugged") == 0) loaded_plugged = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "plug_start_soc") == 0) loaded_plug_start = atoi(v);
+        else if (strcmp(k, "peak_plugged_soc") == 0) loaded_peak_plug = atoi(v);
     }
     fclose(f);
+
+    if (loaded_plugged == 1) {
+        cs->was_plugged = 1;
+        cs->plug_start_soc = (loaded_plug_start >= 0 && loaded_plug_start <= 100) ? loaded_plug_start : b->capacity;
+        cs->peak_plugged_soc = (loaded_peak_plug >= 0 && loaded_peak_plug <= 100) ? loaded_peak_plug : b->capacity;
+        if (b->usb_online && b->capacity > cs->peak_plugged_soc) cs->peak_plugged_soc = b->capacity;
+    }
 }
 
 static void save_cycle_state(const CycleState *cs) {
@@ -2090,12 +2298,14 @@ static void save_cycle_state(const CycleState *cs) {
             "deep_sleep_sec=%.1f\nsot_ma_sum=%lld\nsot_samples=%ld\n"
             "off_ma_sum=%lld\noff_samples=%ld\npeak_temp_c=%.1f\n"
             "sot_uah=%.1f\nsot_meas_sec=%.1f\noff_uah=%.1f\noff_meas_sec=%.1f\n"
-            "deep_uah=%.1f\ndeep_meas_sec=%.1f\noff_since_uah_sec=%.1f\n",
+            "deep_uah=%.1f\ndeep_meas_sec=%.1f\noff_since_uah_sec=%.1f\n"
+            "was_plugged=%d\nplug_start_soc=%d\npeak_plugged_soc=%d\n",
             (long long)cs->start_ts, cs->start_soc, cs->sot_sec, cs->screen_off_sec,
             cs->deep_sleep_sec, cs->sot_ma_sum, cs->sot_samples,
             cs->off_ma_sum, cs->off_samples, cs->peak_temp_c,
             cs->sot_uah, cs->sot_meas_sec, cs->off_uah, cs->off_meas_sec,
-            cs->deep_uah, cs->deep_meas_sec, cs->off_since_uah_sec);
+            cs->deep_uah, cs->deep_meas_sec, cs->off_since_uah_sec,
+            cs->was_plugged, cs->plug_start_soc, cs->peak_plugged_soc);
     fclose(f);
     chmod(tmp, 0644);
     rename(tmp, CYCLE_STATE_PATH);
@@ -2890,13 +3100,18 @@ typedef struct {
     int thermal_stage; /* 0=Full, 1=Warm (drop GPU/DDR), 2=Hot (full relax, keep bg iso) */
     char pkg[MAX_PKG_LEN];
     char profile[24];
+    int game_uid;
+    int net_boost_active;
+    int thermal_unlocked;
+    int thermal_unlock_tripped;
+    char paused_thermal_svc[48];
     int miss_ticks;
     int screen_off_ticks;
     time_t screen_off_since;
     int active_ticks;
 
     char snap_uclamp_top_min[24], snap_uclamp_top_lat[16];
-    char snap_uclamp_bg_max[24], snap_cpuset_bg[32];
+    char snap_uclamp_bg_max[24], snap_uclamp_sysbg_max[24], snap_cpuset_bg[32];
     long snap_upmig, snap_dnmig;
     char snap_sched_lib[256], snap_sched_mask[16];
     char snap_gpu_gov[64], snap_gpu_min[32], snap_gpu_max[32];
@@ -2916,7 +3131,9 @@ static int find_in_gamelist(const GameList *gl, const char *pkg) {
 
 static int detect_top_game(const GameList *gl, const HwCaps *hc,
                            char *out_pkg, size_t sz,
-                           char *out_prof, size_t psz) {
+                           char *out_prof, size_t psz,
+                           int *out_uid) {
+    if (out_uid) *out_uid = -1;
     if (gl->count == 0 || !hc || !hc->top_app_procs[0]) return 0;
     FILE *f = fopen(hc->top_app_procs, "r");
     if (!f) return 0;
@@ -2947,6 +3164,12 @@ static int detect_top_game(const GameList *gl, const HwCaps *hc,
             snprintf(out_pkg, sz, "%s", cmd);
             if (out_prof && psz > 0) {
                 snprintf(out_prof, psz, "%s", gl->profiles[idx]);
+            }
+            if (out_uid) {
+                char pdir[64];
+                struct stat pst;
+                snprintf(pdir, sizeof(pdir), "/proc/%ld", pid);
+                if (stat(pdir, &pst) == 0) *out_uid = (int)pst.st_uid;
             }
             fclose(f);
             return 1;
@@ -3031,6 +3254,7 @@ typedef struct {
     const char *name;
     const char *uclamp_min;
     const char *bg_max;
+    const char *sysbg_max;
     long upmig;
     long dnmig;
     const char *gpu_min;
@@ -3041,9 +3265,9 @@ typedef struct {
 
 static const GameTierSpec *get_game_tier_spec(const char *prof) {
     static const GameTierSpec tiers[] = {
-        {"lite",          "15", "45", 85, 70, "355000000", 0.45, "2086", "652800000"},
-        {"balanced_plus", "25", "35", 75, 60, "430000000", 0.55, "2929", "806400000"},
-        {"competitive",   "40", "25", 65, 50, "565000000", 0.72, "3879", "940800000"},
+        {"lite",          "15", "45", "60", 85, 70, "355000000", 0.45, "2086", "652800000"},
+        {"balanced_plus", "25", "35", "45", 75, 60, "430000000", 0.55, "2929", "806400000"},
+        {"competitive",   "40", "25", "35", 65, 50, "565000000", 0.72, "3879", "940800000"},
     };
     if (prof) {
         for (int i = 0; i < 3; i++) {
@@ -3051,6 +3275,20 @@ static const GameTierSpec *get_game_tier_spec(const char *prof) {
         }
     }
     return &tiers[1];
+}
+
+/* Preserve kernel scheduler migration aggressiveness (e.g. Flow-X 55/45) instead of regressing upward. */
+static void compute_game_migrate_pair(const GameSession *gs, long target_up, long target_dn,
+                                      long *out_up, long *out_dn) {
+    long snap_up = (gs && gs->snap_upmig > 0) ? gs->snap_upmig : 0;
+    long snap_dn = (gs && gs->snap_dnmig > 0) ? gs->snap_dnmig : 0;
+    long up = (snap_up > 0 && snap_up < target_up) ? snap_up : target_up;
+    long dn = (snap_dn > 0 && snap_dn < target_dn) ? snap_dn : target_dn;
+    if (up < 10) up = 10;
+    if (dn < 5) dn = 5;
+    if (dn > up) dn = (up > 5) ? (up - 5) : up;
+    *out_up = up;
+    *out_dn = dn;
 }
 
 static void resolve_game_profile(const FlowConfig *cfg, const char *per_game_prof,
@@ -3074,10 +3312,13 @@ static void apply_game_boost_stage0(const char *prof, const GameSession *gs, con
     if (hc->uclamp_top_min[0]) write_file_str(hc->uclamp_top_min, sp->uclamp_min);
     if (hc->uclamp_top_lat[0]) write_file_str(hc->uclamp_top_lat, "1");
     if (hc->uclamp_bg_max[0]) write_file_str(hc->uclamp_bg_max, sp->bg_max);
+    if (hc->uclamp_sysbg_max[0]) write_file_str(hc->uclamp_sysbg_max, sp->sysbg_max);
     if (hc->cpuset_bg_cpus[0] && hc->bg_cpuset_game[0]) {
         write_file_str(hc->cpuset_bg_cpus, hc->bg_cpuset_game);
     }
-    write_sched_migrate_pair(hc, sp->upmig, sp->dnmig);
+    long eff_up = sp->upmig, eff_dn = sp->dnmig;
+    compute_game_migrate_pair(gs, sp->upmig, sp->dnmig, &eff_up, &eff_dn);
+    write_sched_migrate_pair(hc, eff_up, eff_dn);
 
     if (hc->gpu_available) {
         if (hc->gpu_gov_path[0] && strstr(hc->gpu_avail_govs, "msm-adreno-tz") != NULL) {
@@ -3157,6 +3398,9 @@ static void restore_game_bg(const GameSession *gs, const HwCaps *hc) {
     if (hc->uclamp_bg_max[0]) {
         write_uclamp_val(hc->uclamp_bg_max, gs->snap_uclamp_bg_max[0] ? gs->snap_uclamp_bg_max : "max");
     }
+    if (hc->uclamp_sysbg_max[0]) {
+        write_uclamp_val(hc->uclamp_sysbg_max, gs->snap_uclamp_sysbg_max[0] ? gs->snap_uclamp_sysbg_max : "max");
+    }
     if (hc->cpuset_bg_cpus[0]) {
         if (gs->snap_cpuset_bg[0]) write_file_str(hc->cpuset_bg_cpus, gs->snap_cpuset_bg);
         else if (hc->is_miatoll) write_file_str(hc->cpuset_bg_cpus, "0-2");
@@ -3169,10 +3413,13 @@ static void apply_game_thermal_stage1(const GameSession *gs, const HwCaps *hc) {
     if (hc->uclamp_top_min[0]) write_file_str(hc->uclamp_top_min, "15");
     if (hc->uclamp_top_lat[0]) write_file_str(hc->uclamp_top_lat, "1");
     if (hc->uclamp_bg_max[0]) write_file_str(hc->uclamp_bg_max, "35");
+    if (hc->uclamp_sysbg_max[0]) write_file_str(hc->uclamp_sysbg_max, "45");
     if (hc->cpuset_bg_cpus[0] && hc->bg_cpuset_game[0]) {
         write_file_str(hc->cpuset_bg_cpus, hc->bg_cpuset_game);
     }
-    write_sched_migrate_pair(hc, 80, 65);
+    long eff_up = 80, eff_dn = 65;
+    compute_game_migrate_pair(gs, 80, 65, &eff_up, &eff_dn);
+    write_sched_migrate_pair(hc, eff_up, eff_dn);
 }
 
 /* Stage 2 (Hot): restore GPU/DDR & top-app sched; keep bg isolation & bypass cooling. */
@@ -3180,9 +3427,57 @@ static void apply_game_thermal_stage2(const GameSession *gs, const HwCaps *hc) {
     restore_game_gpu_ddr(gs, hc);
     restore_game_sched(gs, hc);
     if (hc->uclamp_bg_max[0]) write_file_str(hc->uclamp_bg_max, "35");
+    if (hc->uclamp_sysbg_max[0]) write_file_str(hc->uclamp_sysbg_max, "45");
     if (hc->cpuset_bg_cpus[0] && hc->bg_cpuset_game[0]) {
         write_file_str(hc->cpuset_bg_cpus, hc->bg_cpuset_game);
     }
+}
+
+static int is_thermal_failsafe_tripped(double batt_c, int skin_ok, double skin_c, int normal_charging) {
+    if (batt_c >= 45.0) return 1;
+    if (skin_ok && skin_c >= 54.0) return 1;
+    if (normal_charging && batt_c >= 42.0) return 1;
+    return 0;
+}
+
+static int is_thermal_failsafe_cleared(double batt_c, int skin_ok, double skin_c, int normal_charging) {
+    if (batt_c > 42.0) return 0;
+    if (skin_ok && skin_c > 50.0) return 0;
+    if (normal_charging && batt_c > 39.0) return 0;
+    return 1;
+}
+
+static void engage_game_thermal_unlock(GameSession *gs, const HwCaps *hc) {
+    if (!gs || !hc || !hc->thermal_svc[0] || gs->thermal_unlocked) return;
+    char pk[96], pv[PROP_VALUE_MAX];
+    snprintf(pk, sizeof(pk), "init.svc.%s", hc->thermal_svc);
+    get_prop_str(pk, pv, sizeof(pv), "");
+    if (strcmp(pv, "running") != 0) return;
+
+    FILE *tf = fopen(THERMAL_PAUSED_PATH, "w");
+    if (tf) {
+        fprintf(tf, "%s\n", hc->thermal_svc);
+        fclose(tf);
+        chmod(THERMAL_PAUSED_PATH, 0644);
+    }
+    char *argv[] = {"stop", (char *)hc->thermal_svc, NULL};
+    if (run_exec_capture_timeout("/system/bin/stop", argv, NULL, 8) == 0) {
+        gs->thermal_unlocked = 1;
+        snprintf(gs->paused_thermal_svc, sizeof(gs->paused_thermal_svc), "%s", hc->thermal_svc);
+    } else {
+        unlink(THERMAL_PAUSED_PATH);
+    }
+}
+
+static void restore_game_thermal_unlock(GameSession *gs) {
+    if (!gs) return;
+    if (gs->paused_thermal_svc[0]) {
+        char *argv[] = {"start", gs->paused_thermal_svc, NULL};
+        run_exec_capture_timeout("/system/bin/start", argv, NULL, 8);
+    }
+    unlink(THERMAL_PAUSED_PATH);
+    gs->thermal_unlocked = 0;
+    gs->paused_thermal_svc[0] = '\0';
 }
 
 static int is_game_mode_custom(const char *pkg) {
@@ -3202,10 +3497,12 @@ static void snapshot_game_session(GameSession *gs, const HwCaps *hc) {
     gs->snap_uclamp_top_min[0] = '\0';
     gs->snap_uclamp_top_lat[0] = '\0';
     gs->snap_uclamp_bg_max[0] = '\0';
+    gs->snap_uclamp_sysbg_max[0] = '\0';
     gs->snap_cpuset_bg[0] = '\0';
     if (hc->uclamp_top_min[0]) read_file_str(hc->uclamp_top_min, gs->snap_uclamp_top_min, sizeof(gs->snap_uclamp_top_min));
     if (hc->uclamp_top_lat[0]) read_file_str(hc->uclamp_top_lat, gs->snap_uclamp_top_lat, sizeof(gs->snap_uclamp_top_lat));
     if (hc->uclamp_bg_max[0]) read_file_str(hc->uclamp_bg_max, gs->snap_uclamp_bg_max, sizeof(gs->snap_uclamp_bg_max));
+    if (hc->uclamp_sysbg_max[0]) read_file_str(hc->uclamp_sysbg_max, gs->snap_uclamp_sysbg_max, sizeof(gs->snap_uclamp_sysbg_max));
     if (hc->cpuset_bg_cpus[0]) read_file_str(hc->cpuset_bg_cpus, gs->snap_cpuset_bg, sizeof(gs->snap_cpuset_bg));
 
     if (hc->has_sched_migrate) {
@@ -3251,20 +3548,30 @@ static void snapshot_game_session(GameSession *gs, const HwCaps *hc) {
 }
 
 static void enter_game_boost(GameSession *gs, const FlowConfig *cfg, const HwCaps *hc,
-                             const char *pkg, const char *per_game_prof,
+                             const char *pkg, const char *per_game_prof, int game_uid,
                              double batt_temp_c, int skin_ok, double skin_temp_c) {
     snapshot_game_session(gs, hc);
     resolve_game_profile(cfg, per_game_prof, gs->profile, sizeof(gs->profile));
 
-    if (batt_temp_c >= 43.0 || (skin_ok && skin_temp_c >= 49.0)) {
+    if (!cfg->game_thermal_unlock && (batt_temp_c >= 43.0 || (skin_ok && skin_temp_c >= 49.0))) {
         apply_game_thermal_stage2(gs, hc);
         gs->thermal_stage = 2;
-    } else if (batt_temp_c >= 41.5 || (skin_ok && skin_temp_c >= 46.5)) {
+    } else if (!cfg->game_thermal_unlock && (batt_temp_c >= 41.5 || (skin_ok && skin_temp_c >= 46.5))) {
         apply_game_thermal_stage1(gs, hc);
         gs->thermal_stage = 1;
     } else {
         apply_game_boost_stage0(gs->profile, gs, hc);
         gs->thermal_stage = 0;
+    }
+
+    gs->game_uid = game_uid;
+    gs->net_boost_active = 0;
+    if (cfg->game_net_boost && game_uid >= 10000) {
+        char ncmd[192];
+        snprintf(ncmd, sizeof(ncmd), CTL_BIN_PATH " game_net_enter %d", game_uid);
+        if (run_quiet_cmd_tmo(ncmd, 15) == 0) {
+            gs->net_boost_active = 1;
+        }
     }
 
     gs->changed_dnd = 0;
@@ -3292,6 +3599,9 @@ static void enter_game_boost(GameSession *gs, const FlowConfig *cfg, const HwCap
 
     snprintf(gs->pkg, sizeof(gs->pkg), "%s", pkg);
     gs->active = 1;
+    gs->thermal_unlocked = 0;
+    gs->thermal_unlock_tripped = 0;
+    gs->paused_thermal_svc[0] = '\0';
     gs->miss_ticks = 0;
     gs->screen_off_ticks = 0;
     gs->screen_off_since = 0;
@@ -3301,6 +3611,11 @@ static void enter_game_boost(GameSession *gs, const FlowConfig *cfg, const HwCap
 static void exit_game_boost(GameSession *gs, const HwCaps *hc) {
     if (!gs->active) return;
 
+    restore_game_thermal_unlock(gs);
+    if (gs->net_boost_active) {
+        run_quiet_cmd_tmo(CTL_BIN_PATH " game_net_exit", 15);
+        gs->net_boost_active = 0;
+    }
     restore_game_gpu_ddr(gs, hc);
     restore_game_sched(gs, hc);
     restore_game_bg(gs, hc);
@@ -3316,6 +3631,8 @@ static void exit_game_boost(GameSession *gs, const HwCaps *hc) {
 
     gs->active = 0;
     gs->thermal_stage = 0;
+    gs->thermal_unlock_tripped = 0;
+    gs->game_uid = -1;
     gs->pkg[0] = '\0';
     gs->profile[0] = '\0';
     gs->miss_ticks = 0;
@@ -3328,9 +3645,34 @@ typedef struct {
     int active;
     char applied_level[16];
     int doze_forced;
+    int64_t applied_boot_s;
     char snap_cpu_max[MAX_CLUSTERS][32];
     char snap_gpu_max[32];
 } BatterySaverState;
+
+static int is_deviceidle_deep_active(void) {
+    DynBuf out;
+    db_init(&out, 64);
+    char *argv[] = {"cmd", "deviceidle", "get", "deep", NULL};
+    int rc = run_exec_capture_timeout("/system/bin/cmd", argv, &out, 5);
+    int res = -1;
+    if (rc == 0 && out.data) {
+        char *s = out.data;
+        while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+        size_t len = strlen(s);
+        while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' ||
+                           s[len - 1] == '\n' || s[len - 1] == '\r')) {
+            s[--len] = '\0';
+        }
+        if (strcmp(s, "IDLE") == 0 || strcmp(s, "IDLE_MAINTENANCE") == 0) {
+            res = 1;
+        } else if (len > 0) {
+            res = 0;
+        }
+    }
+    db_free(&out);
+    return res;
+}
 
 static int count_noncomment_lines(const char *path) {
     FILE *f = fopen(path, "r");
@@ -3590,6 +3932,7 @@ static void enter_battery_saver(BatterySaverState *bs, const char *level, const 
     run_quiet_cmd(is_ext ? (CTL_BIN_PATH " saver_apply extreme")
                          : (CTL_BIN_PATH " saver_apply daily"));
     bs->active = 1;
+    bs->applied_boot_s = get_boottime_sec();
     snprintf(bs->applied_level, sizeof(bs->applied_level), "%.15s", use_lvl);
 }
 
@@ -3608,6 +3951,7 @@ static void exit_battery_saver(BatterySaverState *bs, const HwCaps *hc) {
     run_quiet_cmd(CTL_BIN_PATH " saver_restore");
     bs->active = 0;
     bs->doze_forced = 0;
+    bs->applied_boot_s = 0;
     bs->applied_level[0] = '\0';
 }
 
@@ -3944,6 +4288,7 @@ static void read_mem_storage(long *mem_total_mb, long *mem_avail_mb,
 
 static void emit_live_body(FILE *f,
                            const HwCaps *hc,
+                           const CpuLiveStats *cpu,
                            const BatteryInfo *b,
                            const CycleState *cs,
                            const HealthTracker *ht,
@@ -4021,12 +4366,25 @@ static void emit_live_body(FILE *f,
     if (deep_sleep_pct > 100.0) deep_sleep_pct = 100.0;
     int hib_listed = count_noncomment_lines_cached(HIBLIST_PATH);
 
-    char esc_status[64], esc_usb[64], esc_game[256], esc_gprof[32], esc_slvl[32];
+    char cores_arr[192] = {0};
+    int cpos = 0;
+    int ccnt = (cpu && cpu->core_count > 0 && cpu->core_count <= 16)
+                   ? cpu->core_count
+                   : ((hc && hc->cpu_core_count > 0 && hc->cpu_core_count <= 16) ? hc->cpu_core_count : 8);
+    for (int i = 0; i < ccnt && cpos < (int)sizeof(cores_arr) - 16; i++) {
+        long mhz = cpu ? cpu->core_mhz[i] : 0;
+        int n = snprintf(cores_arr + cpos, sizeof(cores_arr) - (size_t)cpos,
+                         "%s%ld", (i > 0) ? "," : "", mhz);
+        if (n > 0) cpos += n;
+    }
+
+    char esc_status[64], esc_usb[64], esc_game[256], esc_gprof[32], esc_slvl[32], esc_ctopo[64];
     json_escape(b->status, esc_status, sizeof(esc_status));
     json_escape(b->usb_type, esc_usb, sizeof(esc_usb));
     json_escape(gs->active ? gs->pkg : "", esc_game, sizeof(esc_game));
     json_escape(gs->active ? gs->profile : "", esc_gprof, sizeof(esc_gprof));
     json_escape(bs->active ? bs->applied_level : "off", esc_slvl, sizeof(esc_slvl));
+    json_escape((hc && hc->cpu_topo[0]) ? hc->cpu_topo : "6+2", esc_ctopo, sizeof(esc_ctopo));
     long v_mv = (b->voltage_uv > 0 && b->voltage_uv < 20000) ? b->voltage_uv : (b->voltage_uv / 1000);
 
     fprintf(f,
@@ -4078,6 +4436,10 @@ static void emit_live_body(FILE *f,
             "  \"perf\": {\n"
             "    \"cpu_temp_c\": %.1f,\n"
             "    \"skin_temp_c\": %.1f,\n"
+            "    \"cpu_load_pct\": %d,\n"
+            "    \"cpu_cores_mhz\": [%s],\n"
+            "    \"cpu_big_mask\": %u,\n"
+            "    \"cpu_topo\": \"%s\",\n"
             "    \"cpu_little_mhz\": %ld,\n"
             "    \"cpu_big_mhz\": %ld,\n"
             "    \"gpu_mhz\": %ld,\n"
@@ -4087,6 +4449,9 @@ static void emit_live_body(FILE *f,
             "    \"game_profile\": \"%s\",\n"
             "    \"game_thermal_guard\": %s,\n"
             "    \"game_thermal_stage\": %d,\n"
+            "    \"game_thermal_unlock_active\": %s,\n"
+            "    \"game_thermal_failsafe\": %s,\n"
+            "    \"game_net_boost_active\": %s,\n"
             "    \"saver_active\": %s,\n"
             "    \"saver_level\": \"%s\",\n"
             "    \"doze_forced\": %s,\n"
@@ -4120,10 +4485,15 @@ static void emit_live_body(FILE *f,
             cs->start_soc, cs->sot_sec, cs->screen_off_sec, cs->deep_sleep_sec,
             deep_sleep_pct, sot_pct_hr, off_pct_hr, deep_pct_hr,
             avg_sot_ma, avg_off_ma, cs->peak_temp_c,
-            cpu_temp, skin_temp, cpu_lit_cur, cpu_big_cur, gpu_cur, gpu_busy,
+            cpu_temp, skin_temp,
+            cpu ? cpu->load_pct : 0, cores_arr, hc ? hc->big_cpu_mask : 0xC0U, esc_ctopo,
+            cpu_lit_cur, cpu_big_cur, gpu_cur, gpu_busy,
             gs->active ? "true" : "false", esc_game, esc_gprof,
             (gs->active && gs->thermal_stage > 0) ? "true" : "false",
             gs->active ? gs->thermal_stage : 0,
+            (gs->active && gs->thermal_unlocked) ? "true" : "false",
+            (gs->active && gs->thermal_unlock_tripped) ? "true" : "false",
+            (gs->active && gs->net_boost_active) ? "true" : "false",
             bs->active ? "true" : "false", esc_slvl,
             bs->doze_forced ? "true" : "false",
             sleep_active ? "true" : "false", hib_listed,
@@ -4132,6 +4502,7 @@ static void emit_live_body(FILE *f,
 }
 
 static void write_live_json(const HwCaps *hw,
+                            const CpuLiveStats *cpu,
                             const BatteryInfo *b,
                             const CycleState *cs,
                             const HealthTracker *ht,
@@ -4157,7 +4528,7 @@ static void write_live_json(const HwCaps *hw,
     size_t mlen = 0;
     FILE *mf = open_memstream(&mbuf, &mlen);
     if (!mf) return;
-    emit_live_body(mf, hw, b, cs, ht, gs, bs, sleep_active, charge_state, cpu_temp, skin_temp, screen_on,
+    emit_live_body(mf, hw, cpu, b, cs, ht, gs, bs, sleep_active, charge_state, cpu_temp, skin_temp, screen_on,
                    mem_total_mb, mem_avail_mb, swap_total_mb, swap_free_mb,
                    stor_total_gb, stor_used_gb, stor_free_gb, stor_pct,
                    full_once, eta_sec, eta_target);
@@ -4200,6 +4571,7 @@ static void read_root_mgr_label(char *out, size_t sz) {
 }
 
 static void write_state_json(const HwCaps *hw,
+                             const CpuLiveStats *cpu,
                              const FlowConfig *cfg,
                              const BatteryInfo *b,
                              const CycleState *cs,
@@ -4385,6 +4757,8 @@ static void write_state_json(const HwCaps *hw,
             "    \"game_mode_supported\": %s,\n"
             "    \"game_downscale_supported\": %s,\n"
             "    \"soft_hib_native\": %s,\n"
+            "    \"thermal_unlock_supported\": %s,\n"
+            "    \"f2fs_available\": %s,\n"
             "    \"root_mgr_label\": \"%s\",\n"
             "    \"root_mgr_pkg\": \"%s\",\n"
             "    \"home_launcher\": \"%s\",\n"
@@ -4406,8 +4780,10 @@ static void write_state_json(const HwCaps *hw,
             hw->game_mode_supported ? "true" : "false",
             hw->game_downscale_supported ? "true" : "false",
             hw->soft_hib_native ? "true" : "false",
+            hw->thermal_svc[0] ? "true" : "false",
+            hw->f2fs_available ? "true" : "false",
             esc_rm, esc_rmpkg, esc_hla, esc_ime);
-    emit_live_body(f, hw, b, cs, ht, gs, bs, sleep_active, charge_state, cpu_temp, skin_temp, screen_on,
+    emit_live_body(f, hw, cpu, b, cs, ht, gs, bs, sleep_active, charge_state, cpu_temp, skin_temp, screen_on,
                    mem_total_mb, mem_avail_mb, swap_total_mb, swap_free_mb,
                    stor_total_gb, stor_used_gb, stor_free_gb, stor_pct,
                    full_once, eta_sec, eta_target);
@@ -4521,6 +4897,9 @@ static void write_state_json(const HwCaps *hw,
             "    \"recycle_bin_enabled\": %d,\n"
             "    \"clean_sched_enabled\": %d,\n"
             "    \"clean_sched_days\": %d,\n"
+            "    \"f2fs_idle_gc_enabled\": %d,\n"
+            "    \"game_thermal_unlock\": %d,\n"
+            "    \"game_net_boost\": %d,\n"
             "    \"firewall_enabled\": %d,\n"
             "    \"adblock_enabled\": %d\n"
             "  }\n"
@@ -4545,7 +4924,9 @@ static void write_state_json(const HwCaps *hw,
             cfg->auto_sleep_enabled, esc_ass,
             esc_ase, cfg->auto_sleep_radios,
             cfg->recycle_bin_enabled, cfg->clean_sched_enabled,
-            cfg->clean_sched_days, cfg->firewall_enabled, cfg->adblock_enabled);
+            cfg->clean_sched_days, cfg->f2fs_idle_gc_enabled,
+            cfg->game_thermal_unlock, cfg->game_net_boost,
+            cfg->firewall_enabled, cfg->adblock_enabled);
     fclose(f);
     if (sbuf) {
         ipc_update_state_mem(sbuf, slen);
@@ -4559,104 +4940,6 @@ static void write_state_json(const HwCaps *hw,
             }
         }
         free(sbuf);
-    }
-}
-
-static void update_module_prop_desc(const BatteryInfo *b,
-                                    const HealthTracker *ht,
-                                    const GameSession *gs,
-                                    const BatterySaverState *bs,
-                                    int sleep_active,
-                                    const char *charge_state) {
-    static char last_desc[256] = "";
-    struct stat st;
-    if (stat(MOD_PROP_PATH, &st) != 0) return;
-
-    const char *mode_lbl = gs->active
-                               ? "Game Boost"
-                               : (sleep_active
-                                      ? "Auto Sleep"
-                                      : (bs->active
-                                             ? (strcmp(bs->applied_level, "extreme") == 0
-                                                    ? "Extreme Saver"
-                                                    : "Daily Saver")
-                                             : (strcmp(charge_state, "bypass") == 0
-                                                    ? "Bypass Charging"
-                                                    : (strcmp(charge_state, "limit_reached") == 0
-                                                           ? "Charge Limit"
-                                                           : (strcmp(charge_state, "thermal_cooldown") == 0
-                                                                  ? "Thermal Pause"
-                                                                  : (b->usb_online ? "Charging" : "Daily Flow"))))));
-
-    char ma_buf[32];
-    if (b->signed_ma > 0) snprintf(ma_buf, sizeof(ma_buf), "+%ld mA", b->signed_ma);
-    else snprintf(ma_buf, sizeof(ma_buf), "%ld mA", b->signed_ma);
-
-    char health_line[96];
-    long chip_mah = b->charge_full_uah / 1000;
-    long design_mah = b->charge_full_design_uah / 1000;
-    double chip_pct = (design_mah > 0) ? (chip_mah * 100.0 / design_mah) : 100.0;
-    if (ht->sample_count > 0 && ht->real_health_mah > 0) {
-        if (b->cycle_count > 0) {
-            snprintf(health_line, sizeof(health_line),
-                     "Health: %.0f%% (%.0f mAh) • %d Cycles",
-                     ht->real_health_pct, ht->real_health_mah, b->cycle_count);
-        } else {
-            snprintf(health_line, sizeof(health_line),
-                     "Health: %.0f%% (%.0f mAh) • Chip %ld mAh",
-                     ht->real_health_pct, ht->real_health_mah, chip_mah);
-        }
-    } else {
-        if (b->cycle_count > 0) {
-            snprintf(health_line, sizeof(health_line),
-                     "Health: Chip %.0f%% (%ld mAh) • %d Cycles",
-                     chip_pct, chip_mah, b->cycle_count);
-        } else {
-            snprintf(health_line, sizeof(health_line),
-                     "Health: Chip %.0f%% (%ld/%ld mAh)",
-                     chip_pct, chip_mah, design_mah);
-        }
-    }
-
-    char desc_line[256];
-    snprintf(desc_line, sizeof(desc_line),
-             "description=%s • %s • %.1f°C\\n%s\n",
-             mode_lbl, ma_buf, b->temp_c, health_line);
-    if (strcmp(desc_line, last_desc) == 0) return;
-
-    FILE *f = fopen(MOD_PROP_PATH, "r");
-    if (!f) return;
-    char buf[2048];
-    size_t out_len = 0;
-    char line[512];
-    while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "description=", 12) == 0) continue;
-        size_t l = strlen(line);
-        if (out_len + l < sizeof(buf) - 256) {
-            memcpy(buf + out_len, line, l);
-            out_len += l;
-        }
-    }
-    fclose(f);
-
-    size_t dl = strlen(desc_line);
-    if (out_len + dl < sizeof(buf)) {
-        memcpy(buf + out_len, desc_line, dl);
-        out_len += dl;
-    }
-    buf[out_len] = '\0';
-
-    char tmp[128];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", MOD_PROP_PATH);
-    FILE *w = fopen(tmp, "w");
-    if (!w) return;
-    fwrite(buf, 1, out_len, w);
-    fflush(w);
-    fsync(fileno(w));
-    fclose(w);
-    chmod(tmp, 0644);
-    if (rename(tmp, MOD_PROP_PATH) == 0) {
-        snprintf(last_desc, sizeof(last_desc), "%s", desc_line);
     }
 }
 
@@ -10262,6 +10545,135 @@ static void native_clean_all_safe(unsigned long long *freed_b, int *deleted, int
     record_clean_last(*freed_b);
 }
 
+static int write_f2fs_gc_urgent(const HwCaps *hc, int val) {
+    if (!hc || !hc->f2fs_available || !hc->f2fs_sysfs_dir[0]) return -1;
+    char gc_path[160];
+    snprintf(gc_path, sizeof(gc_path), "%s/gc_urgent", hc->f2fs_sysfs_dir);
+    const char *sval = val ? "1\n" : "0\n";
+    for (int attempt = 0; attempt < 3; attempt++) {
+        int fd = open(gc_path, O_WRONLY | O_CLOEXEC);
+        if (fd < 0) {
+            if (errno == EAGAIN) {
+                usleep(50000);
+                continue;
+            }
+            return -1;
+        }
+        ssize_t w = write(fd, sval, 2);
+        int saved_err = errno;
+        close(fd);
+        if (w == 2) return 0;
+        if (saved_err == EAGAIN) {
+            usleep(50000);
+            continue;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+static void record_f2fs_gc_last(long start_seg, long end_seg, const char *status) {
+    FILE *f = fopen(F2FS_GC_LAST_PATH, "w");
+    if (!f) return;
+    fprintf(f, "%lld|%ld|%ld|%s\n", (long long)time(NULL), start_seg, end_seg, status ? status : "ok");
+    fclose(f);
+    chmod(F2FS_GC_LAST_PATH, 0644);
+}
+
+static void *f2fs_idle_gc_thread_fn(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_f2fs_gc_mu);
+    if (g_f2fs_gc_busy || !g_hw_ptr || !g_hw_ptr->f2fs_available || !g_hw_ptr->f2fs_sysfs_dir[0]) {
+        pthread_mutex_unlock(&g_f2fs_gc_mu);
+        return NULL;
+    }
+    g_f2fs_gc_busy = 1;
+    HwCaps lhc = *g_hw_ptr;
+    pthread_mutex_unlock(&g_f2fs_gc_mu);
+
+    char dirty_path[160];
+    snprintf(dirty_path, sizeof(dirty_path), "%s/dirty_segments", lhc.f2fs_sysfs_dir);
+    long dirty_start = read_file_long(dirty_path, -1);
+    long dirty_end = dirty_start;
+    const char *res_status = "clean";
+
+    if (dirty_start > 20) {
+        if (write_f2fs_gc_urgent(&lhc, 1) == 0) {
+            long best_dirty = dirty_start;
+            int stall = 0;
+            res_status = "done";
+            for (int i = 0; i < 60 && !g_stop; i++) {
+                sleep(2);
+                if (g_stop || is_screen_on(&lhc)) {
+                    res_status = "abort_screen";
+                    break;
+                }
+                BatteryInfo lb;
+                memset(&lb, 0, sizeof(lb));
+                read_battery(&lb, &lhc, 0);
+                if (!lb.usb_online || lb.capacity < 45 || lb.temp_c >= 42.0) {
+                    res_status = "abort_guard";
+                    break;
+                }
+                long cur_d = read_file_long(dirty_path, -1);
+                if (cur_d >= 0) {
+                    dirty_end = cur_d;
+                    if (cur_d <= 20) {
+                        res_status = "clean";
+                        break;
+                    }
+                    if (cur_d < best_dirty) {
+                        best_dirty = cur_d;
+                        stall = 0;
+                    } else {
+                        stall++;
+                        if (stall >= 15) {
+                            res_status = "stalled";
+                            break;
+                        }
+                    }
+                }
+            }
+            write_f2fs_gc_urgent(&lhc, 0);
+        } else {
+            res_status = "err_write";
+        }
+        long after_d = read_file_long(dirty_path, -1);
+        if (after_d >= 0) dirty_end = after_d;
+    }
+
+    record_f2fs_gc_last(dirty_start, dirty_end, res_status);
+    pthread_mutex_lock(&g_f2fs_gc_mu);
+    g_f2fs_gc_busy = 0;
+    pthread_mutex_unlock(&g_f2fs_gc_mu);
+    return NULL;
+}
+
+static void recover_stale_runtime_guards(const HwCaps *hc) {
+    if (access(THERMAL_PAUSED_PATH, F_OK) == 0) {
+        char svc[64] = {0};
+        read_file_str(THERMAL_PAUSED_PATH, svc, sizeof(svc));
+        if (!svc[0] && hc && hc->thermal_svc[0]) {
+            snprintf(svc, sizeof(svc), "%s", hc->thermal_svc);
+        }
+        if (svc[0]) {
+            char *argv[] = {"start", svc, NULL};
+            run_exec_capture_timeout("/system/bin/start", argv, NULL, 8);
+        }
+        unlink(THERMAL_PAUSED_PATH);
+    }
+    if (access(GAME_NET_SNAP_PATH, F_OK) == 0) {
+        run_quiet_cmd_tmo(CTL_BIN_PATH " game_net_exit", 15);
+    }
+    if (hc && hc->f2fs_available && hc->f2fs_sysfs_dir[0]) {
+        char gc_path[160];
+        snprintf(gc_path, sizeof(gc_path), "%s/gc_urgent", hc->f2fs_sysfs_dir);
+        if (read_file_long(gc_path, 0) != 0) {
+            write_f2fs_gc_urgent(hc, 0);
+        }
+    }
+}
+
 static void *sched_clean_thread_fn(void *arg) {
     (void)arg;
     pthread_mutex_lock(&g_clean_mu);
@@ -10922,6 +11334,9 @@ int main(int argc, char **argv) {
         static HwCaps thw;
         init_hw_caps(&thw);
         g_hw_ptr = &thw;
+        CpuLiveStats tcpu;
+        memset(&tcpu, 0, sizeof(tcpu));
+        read_cpu_live_stats(&tcpu, &thw);
         BatteryInfo tbatt;
         read_battery(&tbatt, &thw, 0);
         CycleState tcs;
@@ -10943,9 +11358,9 @@ int main(int argc, char **argv) {
         int scr = is_screen_on(&thw);
         const char *cst = tbatt.usb_online ? "charging" : "discharging";
         update_qs_snapshot(&tcfg, &tbatt, &tbs, &tgs, 0, cst);
-        write_live_json(&thw, &tbatt, &tcs, &tht, &tgs, &tbs, 0, cst, ct, stp, scr,
+        write_live_json(&thw, &tcpu, &tbatt, &tcs, &tht, &tgs, &tbs, 0, cst, ct, stp, scr,
                         mt, ma, st, sf, stg, sug, sfg, spct, 0, -1, -1);
-        write_state_json(&thw, &tcfg, &tbatt, &tcs, &tht, &tgs, &tbs, &tus, 0, cst, ct, stp, scr,
+        write_state_json(&thw, &tcpu, &tcfg, &tbatt, &tcs, &tht, &tgs, &tbs, &tus, 0, cst, ct, stp, scr,
                          mt, ma, st, sf, stg, sug, sfg, spct, 0, -1, -1);
         if (ipc_init_server() != 0) return 1;
         printf("{\"port\":%d,\"token\":\"%s\"}\n", g_ipc_port, g_ipc_token);
@@ -11073,7 +11488,7 @@ int main(int argc, char **argv) {
     clock_gettime(CLOCK_BOOTTIME, &prev_boot);
     clock_gettime(CLOCK_MONOTONIC, &prev_mono);
     int prev_screen = is_screen_on(&hw);
-    time_t screen_off_ts = prev_screen ? 0 : time(NULL);
+    int64_t screen_off_boot = prev_screen ? 0 : get_boottime_sec();
     int hib_done_this_off = 0;
     int prev_usb_for_bypass = batt.usb_online;
     int bypass_notif_state = -1;
@@ -11093,15 +11508,22 @@ int main(int argc, char **argv) {
     int thermal_guard_notified = 0;
     time_t last_home_retry_ts = 0;
     time_t last_cycle_save = time(NULL);
-    time_t last_prop_update = 0;
     time_t last_tel_save = last_cycle_save;
     time_t last_tel_write = 0;
     time_t last_state_write = 0;
     time_t last_live_write = 0;
     time_t last_mem_read = 0;
     time_t last_clean_sched_chk = 0;
-    time_t next_sleep_retry_ts = 0;
-    time_t next_doze_retry_ts = 0;
+    time_t last_f2fs_gc_chk = 0;
+    CpuLiveStats cpu_live;
+    memset(&cpu_live, 0, sizeof(cpu_live));
+    read_cpu_live_stats(&cpu_live, &hw);
+    int64_t next_sleep_retry_boot = 0;
+    int64_t next_doze_retry_boot = 0;
+    int doze_backoff_idx = 0;
+    int64_t last_doze_verify_boot = 0;
+    int64_t prev_alarm_target = -1;
+    int alarm_tfd = mode_daemon ? timerfd_create(CLOCK_BOOTTIME_ALARM, TFD_NONBLOCK | TFD_CLOEXEC) : -1;
     int prev_webui_fg = 0;
     long mem_total_mb = 0, mem_avail_mb = 0, swap_total_mb = 0, swap_free_mb = 0;
     double stor_total_gb = 0.0, stor_used_gb = 0.0, stor_free_gb = 0.0;
@@ -11110,9 +11532,13 @@ int main(int argc, char **argv) {
     UiShieldState us;
     memset(&us, 0, sizeof(us));
     if (!mode_once) {
+        recover_stale_runtime_guards(&hw);
         sync_ui_memcg_shield(&us, &hw, time(NULL), 1);
         if (access(SLEEP_SNAP_PATH, F_OK) == 0 && is_screen_on(&hw)) {
             run_quiet_cmd_tmo(CTL_BIN_PATH " sleep_exit", 45);
+        }
+        if (access(SAVER_SNAP_PATH, F_OK) == 0) {
+            run_quiet_cmd_tmo(CTL_BIN_PATH " saver_restore", 30);
         }
     }
     time_t last_cur_verify_ts = 0;
@@ -11131,15 +11557,28 @@ int main(int argc, char **argv) {
         int cfg_changed = maybe_reload_config(&cfg, force_rl);
         int gamelist_changed = maybe_reload_gamelist(&gl, force_rl);
         read_battery(&batt, &hw, daemon_paused_charge);
+        int64_t now_boot = get_boottime_sec();
         int screen_on = is_screen_on(&hw);
         if (screen_on) {
-            screen_off_ts = 0;
+            screen_off_boot = 0;
             hib_done_this_off = 0;
-            next_sleep_retry_ts = 0;
-            next_doze_retry_ts = 0;
-        } else if (prev_screen || screen_off_ts == 0) {
-            screen_off_ts = time(NULL);
+            next_sleep_retry_boot = 0;
+            next_doze_retry_boot = 0;
+            doze_backoff_idx = 0;
+            last_doze_verify_boot = 0;
+        } else if (prev_screen || screen_off_boot == 0) {
+            screen_off_boot = now_boot;
             hib_done_this_off = 0;
+            next_sleep_retry_boot = 0;
+            next_doze_retry_boot = 0;
+            doze_backoff_idx = 0;
+            last_doze_verify_boot = 0;
+        }
+        if (batt.usb_online) {
+            next_sleep_retry_boot = 0;
+            next_doze_retry_boot = 0;
+            doze_backoff_idx = 0;
+            last_doze_verify_boot = 0;
         }
         double cpu_temp = read_cpu_temp(cpu_zone);
         double skin_temp = read_cpu_temp(skin_zone);
@@ -11167,7 +11606,7 @@ int main(int argc, char **argv) {
         } else {
             if (cs.was_plugged) {
                 int gained = cs.peak_plugged_soc - cs.plug_start_soc;
-                if (batt.capacity >= 85 || gained >= 20) {
+                if (gained >= 10) {
                     archive_cycle_state(&cs, &ht, &batt, cs.plug_start_soc);
                     cs.start_ts = time(NULL);
                     cs.start_soc = batt.capacity;
@@ -11190,6 +11629,9 @@ int main(int argc, char **argv) {
                     cs.has_prev_uah = 0;
                 }
                 cs.was_plugged = 0;
+                cs.plug_start_soc = batt.capacity;
+                cs.peak_plugged_soc = batt.capacity;
+                if (!mode_once) save_cycle_state(&cs);
             }
             if (!cs.has_prev_uah) {
                 if (batt.charge_counter_uah > 0) {
@@ -11256,17 +11698,18 @@ int main(int argc, char **argv) {
                 if (screen_on) {
                     char top_pkg[MAX_PKG_LEN];
                     char top_prof[24];
+                    int top_uid = -1;
                     gs.screen_off_ticks = 0;
                     gs.screen_off_since = 0;
-                    if (detect_top_game(&gl, &hw, top_pkg, sizeof(top_pkg), top_prof, sizeof(top_prof))) {
+                    if (detect_top_game(&gl, &hw, top_pkg, sizeof(top_pkg), top_prof, sizeof(top_prof), &top_uid)) {
                         gs.miss_ticks = 0;
                         if (!gs.active) {
                             if (bs.active) exit_battery_saver(&bs, &hw);
-                            enter_game_boost(&gs, &cfg, &hw, top_pkg, top_prof, batt.temp_c, skin_ok, skin_temp);
+                            enter_game_boost(&gs, &cfg, &hw, top_pkg, top_prof, top_uid, batt.temp_c, skin_ok, skin_temp);
                         } else if (strcmp(gs.pkg, top_pkg) != 0) {
                             exit_game_boost(&gs, &hw);
                             if (bs.active) exit_battery_saver(&bs, &hw);
-                            enter_game_boost(&gs, &cfg, &hw, top_pkg, top_prof, batt.temp_c, skin_ok, skin_temp);
+                            enter_game_boost(&gs, &cfg, &hw, top_pkg, top_prof, top_uid, batt.temp_c, skin_ok, skin_temp);
                         } else if (cfg_changed || gamelist_changed) {
                             char new_prof[24];
                             resolve_game_profile(&cfg, top_prof, new_prof, sizeof(new_prof));
@@ -11286,22 +11729,65 @@ int main(int argc, char **argv) {
                         if (gs.active_ticks == 3 && gs.thermal_stage == 0) {
                             apply_game_ddr_l3(gs.profile, &hw);
                         }
-                        if (gs.thermal_stage < 2 &&
-                            (batt.temp_c >= 43.0 || (skin_ok && skin_temp >= 49.0))) {
-                            apply_game_thermal_stage2(&gs, &hw);
-                            gs.thermal_stage = 2;
-                        } else if (gs.thermal_stage == 0 &&
-                                   (batt.temp_c >= 41.5 || (skin_ok && skin_temp >= 46.5))) {
-                            apply_game_thermal_stage1(&gs, &hw);
-                            gs.thermal_stage = 1;
-                        } else if (gs.thermal_stage == 2 &&
-                                   (batt.temp_c <= 41.0 && (!skin_ok || skin_temp <= 46.5))) {
-                            apply_game_thermal_stage1(&gs, &hw);
-                            gs.thermal_stage = 1;
-                        } else if (gs.thermal_stage == 1 &&
-                                   (batt.temp_c <= 39.5 && (!skin_ok || skin_temp <= 44.5))) {
-                            apply_game_boost_stage0(gs.profile, &gs, &hw);
-                            gs.thermal_stage = 0;
+                        if (cfg.game_net_boost && !gs.net_boost_active && gs.game_uid >= 10000) {
+                            char ncmd[192];
+                            snprintf(ncmd, sizeof(ncmd), CTL_BIN_PATH " game_net_enter %d", gs.game_uid);
+                            if (run_quiet_cmd_tmo(ncmd, 15) == 0) gs.net_boost_active = 1;
+                        } else if (!cfg.game_net_boost && gs.net_boost_active) {
+                            run_quiet_cmd_tmo(CTL_BIN_PATH " game_net_exit", 15);
+                            gs.net_boost_active = 0;
+                        }
+
+                        int normal_charging = (batt.usb_online && batt.charging_enabled == 1 &&
+                                               !daemon_paused_charge &&
+                                               !(hw.bypass_supported && (cfg.bypass_charging || cfg.auto_bypass_game)));
+                        if (!cfg.game_thermal_unlock) {
+                            if (gs.thermal_unlocked) restore_game_thermal_unlock(&gs);
+                            gs.thermal_unlock_tripped = 0;
+                        } else {
+                            if (is_thermal_failsafe_tripped(batt.temp_c, skin_ok, skin_temp, normal_charging)) {
+                                gs.thermal_unlock_tripped = 1;
+                                if (gs.thermal_unlocked) restore_game_thermal_unlock(&gs);
+                                if (gs.thermal_stage < 2) {
+                                    apply_game_thermal_stage2(&gs, &hw);
+                                    gs.thermal_stage = 2;
+                                }
+                            } else if (gs.thermal_unlock_tripped) {
+                                if (is_thermal_failsafe_cleared(batt.temp_c, skin_ok, skin_temp, normal_charging)) {
+                                    gs.thermal_unlock_tripped = 0;
+                                    if (gs.thermal_stage > 0) {
+                                        apply_game_boost_stage0(gs.profile, &gs, &hw);
+                                        gs.thermal_stage = 0;
+                                    }
+                                    engage_game_thermal_unlock(&gs, &hw);
+                                }
+                            } else {
+                                if (gs.thermal_stage > 0) {
+                                    apply_game_boost_stage0(gs.profile, &gs, &hw);
+                                    gs.thermal_stage = 0;
+                                }
+                                if (!gs.thermal_unlocked) engage_game_thermal_unlock(&gs, &hw);
+                            }
+                        }
+
+                        if (!cfg.game_thermal_unlock || gs.thermal_unlock_tripped) {
+                            if (gs.thermal_stage < 2 &&
+                                (batt.temp_c >= 43.0 || (skin_ok && skin_temp >= 49.0))) {
+                                apply_game_thermal_stage2(&gs, &hw);
+                                gs.thermal_stage = 2;
+                            } else if (gs.thermal_stage == 0 &&
+                                       (batt.temp_c >= 41.5 || (skin_ok && skin_temp >= 46.5))) {
+                                apply_game_thermal_stage1(&gs, &hw);
+                                gs.thermal_stage = 1;
+                            } else if (gs.thermal_stage == 2 && !gs.thermal_unlock_tripped &&
+                                       (batt.temp_c <= 41.0 && (!skin_ok || skin_temp <= 46.5))) {
+                                apply_game_thermal_stage1(&gs, &hw);
+                                gs.thermal_stage = 1;
+                            } else if (gs.thermal_stage == 1 && !gs.thermal_unlock_tripped &&
+                                       (batt.temp_c <= 39.5 && (!skin_ok || skin_temp <= 44.5))) {
+                                apply_game_boost_stage0(gs.profile, &gs, &hw);
+                                gs.thermal_stage = 0;
+                            }
                         }
                     }
                 } else if (gs.active) {
@@ -11322,14 +11808,14 @@ int main(int argc, char **argv) {
                 run_quiet_cmd_tmo(CTL_BIN_PATH " sleep_exit", 45);
                 auto_sleep_active = 0;
             } else if (!auto_sleep_active && in_sleep_win &&
-                       screen_off_ts > 0 && (now_sleep - screen_off_ts) >= 180 &&
-                       now_sleep >= next_sleep_retry_ts) {
+                       screen_off_boot > 0 && (now_boot - screen_off_boot) >= 180 &&
+                       now_boot >= next_sleep_retry_boot) {
                 int s_rc = run_quiet_cmd_tmo(cfg.auto_sleep_radios ? (CTL_BIN_PATH " sleep_enter 1")
                                                                    : (CTL_BIN_PATH " sleep_enter 0"), 45);
                 if (s_rc == 0) {
                     auto_sleep_active = 1;
                 } else {
-                    next_sleep_retry_ts = now_sleep + 60;
+                    next_sleep_retry_boot = now_boot + 300;
                 }
             }
 
@@ -11341,6 +11827,10 @@ int main(int argc, char **argv) {
             if (want_saver) {
                 if (!bs.active || strcmp(bs.applied_level, eff_saver_level) != 0) {
                     enter_battery_saver(&bs, eff_saver_level, &hw);
+                } else if (strcmp(bs.applied_level, "daily") == 0 && bs.applied_boot_s > 0 &&
+                           (now_boot - bs.applied_boot_s) >= 43200) {
+                    run_quiet_cmd(CTL_BIN_PATH " saver_apply daily");
+                    bs.applied_boot_s = now_boot;
                 }
             } else if (bs.active) {
                 exit_battery_saver(&bs, &hw);
@@ -11348,27 +11838,43 @@ int main(int argc, char **argv) {
 
             if (!auto_sleep_active) {
                 if (bs.active && cfg.battery_saver_agg_doze && !screen_on && !batt.usb_online) {
-                    if (!bs.doze_forced && screen_off_ts > 0 &&
-                        (now_sleep - screen_off_ts) >= 180 &&
-                        now_sleep >= next_doze_retry_ts) {
-                        int drc = run_quiet_cmd(CTL_BIN_PATH " doze_enter");
+                    if (!bs.doze_forced && screen_off_boot > 0 &&
+                        (now_boot - screen_off_boot) >= 180 &&
+                        now_boot >= next_doze_retry_boot) {
+                        int drc = run_quiet_cmd_tmo(CTL_BIN_PATH " doze_enter", 20);
                         if (drc == 0) {
                             bs.doze_forced = 1;
+                            doze_backoff_idx = 0;
+                            next_doze_retry_boot = 0;
+                            last_doze_verify_boot = now_boot;
                         } else {
-                            next_doze_retry_ts = now_sleep + 60;
+                            static const int doze_bo[4] = {300, 900, 1800, 3600};
+                            int ws = doze_bo[doze_backoff_idx < 4 ? doze_backoff_idx : 3];
+                            if (doze_backoff_idx < 3) doze_backoff_idx++;
+                            next_doze_retry_boot = now_boot + ws;
+                        }
+                    } else if (bs.doze_forced && (now_boot - last_doze_verify_boot) >= 300) {
+                        int dst = is_deviceidle_deep_active();
+                        last_doze_verify_boot = now_boot;
+                        if (dst == 0) {
+                            bs.doze_forced = 0;
+                            next_doze_retry_boot = now_boot + 300;
+                            doze_backoff_idx = 1;
                         }
                     }
                 } else if (bs.doze_forced) {
-                    run_quiet_cmd("cmd deviceidle unforce");
+                    run_quiet_cmd_tmo(CTL_BIN_PATH " doze_exit", 15);
                     bs.doze_forced = 0;
+                    last_doze_verify_boot = 0;
                 }
-            } else {
+            } else if (bs.doze_forced) {
                 bs.doze_forced = 0;
+                last_doze_verify_boot = 0;
             }
 
             /* Flow Hibernator Auto-Trigger on Screen Off */
-            if (!screen_on && cfg.hibernator_enabled && !hib_done_this_off && screen_off_ts > 0) {
-                if ((now_sleep - screen_off_ts) >= (time_t)(cfg.hibernator_delay_min * 60)) {
+            if (!screen_on && cfg.hibernator_enabled && !hib_done_this_off && screen_off_boot > 0) {
+                if ((now_boot - screen_off_boot) >= (int64_t)cfg.hibernator_delay_min * 60) {
                     if (count_noncomment_lines_cached(HIBLIST_PATH) > 0) {
                         run_quiet_cmd_tmo(CTL_BIN_PATH " hibernate_now auto", 45);
                     }
@@ -11726,7 +12232,10 @@ int main(int argc, char **argv) {
         if (mode_once || first_pass || usb_switched || cfg_changed || game_transition || saver_transition ||
             (screen_on && (webui_fg || (now - last_live_write >= 5))) ||
             (!screen_on && (now - last_live_write >= 30))) {
-            write_live_json(&hw, &batt, &cs, &ht, &gs, &bs, auto_sleep_active, charge_state, cpu_temp, skin_temp, screen_on,
+            if (mode_once || first_pass || (screen_on && webui_fg)) {
+                read_cpu_live_stats(&cpu_live, &hw);
+            }
+            write_live_json(&hw, &cpu_live, &batt, &cs, &ht, &gs, &bs, auto_sleep_active, charge_state, cpu_temp, skin_temp, screen_on,
                             mem_total_mb, mem_avail_mb, swap_total_mb, swap_free_mb,
                             stor_total_gb, stor_used_gb, stor_free_gb, stor_pct,
                             full_once, eta_sec, eta_target);
@@ -11741,7 +12250,7 @@ int main(int argc, char **argv) {
             game_transition || saver_transition || usb_switched ||
             (webui_fg && (!prev_webui_fg || (now - last_state_write >= 5))) ||
             (screen_on && (now - last_state_write >= 30))) {
-            write_state_json(&hw, &cfg, &batt, &cs, &ht, &gs, &bs, &us, auto_sleep_active, charge_state,
+            write_state_json(&hw, &cpu_live, &cfg, &batt, &cs, &ht, &gs, &bs, &us, auto_sleep_active, charge_state,
                              cpu_temp, skin_temp, screen_on,
                              mem_total_mb, mem_avail_mb, swap_total_mb, swap_free_mb,
                              stor_total_gb, stor_used_gb, stor_free_gb, stor_pct,
@@ -11767,11 +12276,6 @@ int main(int argc, char **argv) {
             tel_save(&g_tel);
             last_tel_save = now;
         }
-        if (!mode_once && (health_recorded || chg_recorded || game_transition || saver_transition ||
-                           usb_switched || (screen_on && (now - last_prop_update >= 180)))) {
-            update_module_prop_desc(&batt, &ht, &gs, &bs, auto_sleep_active, charge_state);
-            last_prop_update = now;
-        }
         prev_saver_active = bs.active;
         prev_sleep_active = auto_sleep_active;
 
@@ -11796,6 +12300,26 @@ int main(int argc, char **argv) {
             }
         }
 
+        if (!mode_once && hw.f2fs_available && cfg.f2fs_idle_gc_enabled && !screen_on &&
+            batt.usb_online && batt.capacity >= 50 && batt.temp_c < 41.0 &&
+            (now - last_f2fs_gc_chk >= 3600)) {
+            last_f2fs_gc_chk = now;
+            long long lgc_ts = 0;
+            char lgc_buf[64];
+            if (read_file_str(F2FS_GC_LAST_PATH, lgc_buf, sizeof(lgc_buf)) == 0) {
+                sscanf(lgc_buf, "%lld", &lgc_ts);
+            }
+            if (lgc_ts <= 0 || (now > (time_t)lgc_ts && (now - (time_t)lgc_ts) >= 86400)) {
+                pthread_t gth;
+                pthread_attr_t gattr;
+                if (pthread_attr_init(&gattr) == 0) {
+                    pthread_attr_setdetachstate(&gattr, PTHREAD_CREATE_DETACHED);
+                    pthread_create(&gth, &gattr, f2fs_idle_gc_thread_fn, NULL);
+                    pthread_attr_destroy(&gattr);
+                }
+            }
+        }
+
         prev_boot = cur_boot;
         prev_mono = cur_mono;
         prev_screen = screen_on;
@@ -11815,18 +12339,61 @@ int main(int argc, char **argv) {
             continue;
         }
 
+        int64_t next_alarm_boot = 0;
+        if (!screen_on && screen_off_boot > 0) {
+            if (!batt.usb_online && !gs.active && !auto_sleep_active && cfg.auto_sleep_enabled &&
+                is_in_sleep_window(time(NULL), cfg.auto_sleep_start, cfg.auto_sleep_end)) {
+                int64_t cand = screen_off_boot + 180;
+                if (next_sleep_retry_boot > cand) cand = next_sleep_retry_boot;
+                if (next_alarm_boot == 0 || cand < next_alarm_boot) next_alarm_boot = cand;
+            }
+            if (!auto_sleep_active && bs.active && cfg.battery_saver_agg_doze &&
+                !batt.usb_online && !bs.doze_forced) {
+                int64_t cand = screen_off_boot + 180;
+                if (next_doze_retry_boot > cand) cand = next_doze_retry_boot;
+                if (next_alarm_boot == 0 || cand < next_alarm_boot) next_alarm_boot = cand;
+            }
+            if (cfg.hibernator_enabled && !hib_done_this_off && cfg.hibernator_delay_min > 0 &&
+                count_noncomment_lines_cached(HIBLIST_PATH) > 0) {
+                int64_t cand = screen_off_boot + (int64_t)cfg.hibernator_delay_min * 60;
+                if (next_alarm_boot == 0 || cand < next_alarm_boot) next_alarm_boot = cand;
+            }
+        }
+        arm_alarm_timerfd(alarm_tfd, next_alarm_boot, &prev_alarm_target);
+
         int sleep_sec = (screen_on || access(PENDING_OV_PATH, F_OK) == 0)
                             ? 1
                             : ((batt.usb_online || gs.active) ? 2 : ((auto_sleep_active || bs.doze_forced) ? 5 : 10));
+        struct pollfd pfds[2];
+        nfds_t nfds = 0;
+        int wake_idx = -1, tmr_idx = -1;
         if (g_wake_pipe[0] >= 0) {
-            struct pollfd wpfd;
-            wpfd.fd = g_wake_pipe[0];
-            wpfd.events = POLLIN;
-            wpfd.revents = 0;
-            int prc = poll(&wpfd, 1, sleep_sec * 1000);
-            if (prc > 0 && (wpfd.revents & POLLIN)) {
-                char drain[64];
-                while (read(g_wake_pipe[0], drain, sizeof(drain)) > 0) {
+            wake_idx = (int)nfds;
+            pfds[nfds].fd = g_wake_pipe[0];
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+        if (alarm_tfd >= 0) {
+            tmr_idx = (int)nfds;
+            pfds[nfds].fd = alarm_tfd;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+        if (nfds > 0) {
+            int prc = poll(pfds, nfds, sleep_sec * 1000);
+            if (prc > 0) {
+                if (wake_idx >= 0 && (pfds[wake_idx].revents & POLLIN)) {
+                    char drain[64];
+                    while (read(g_wake_pipe[0], drain, sizeof(drain)) > 0) {
+                    }
+                }
+                if (tmr_idx >= 0 && (pfds[tmr_idx].revents & POLLIN)) {
+                    uint64_t exp = 0;
+                    while (read(alarm_tfd, &exp, sizeof(exp)) > 0) {
+                    }
+                    prev_alarm_target = 0;
                 }
             }
         } else {
@@ -11855,6 +12422,11 @@ int main(int argc, char **argv) {
         if (g_ipc_listen_fd >= 0) { close(g_ipc_listen_fd); g_ipc_listen_fd = -1; }
         unlink(IPC_META_PATH);
         if (gs.active) exit_game_boost(&gs, &hw);
+        if (hw.f2fs_available) write_f2fs_gc_urgent(&hw, 0);
+        if (bs.doze_forced) {
+            run_quiet_cmd_tmo(CTL_BIN_PATH " doze_exit", 15);
+            bs.doze_forced = 0;
+        }
         if (auto_sleep_active) run_quiet_cmd(CTL_BIN_PATH " sleep_exit");
         if (bs.active) exit_battery_saver(&bs, &hw);
         clear_ui_memcg_shield(&us);
@@ -11875,6 +12447,7 @@ int main(int argc, char **argv) {
             close(lock_fd);
         }
     }
+    if (alarm_tfd >= 0) { close(alarm_tfd); alarm_tfd = -1; }
     if (g_wake_pipe[0] >= 0) close(g_wake_pipe[0]);
     if (g_wake_pipe[1] >= 0) close(g_wake_pipe[1]);
     return 0;

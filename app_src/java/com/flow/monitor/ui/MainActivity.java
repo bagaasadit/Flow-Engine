@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
         mWebView.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        mWebView.setBackgroundColor(0xFF0B0E14);
+        mWebView.setBackgroundColor(0xFF090A0D);
         mWebView.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
         WebSettings ws = mWebView.getSettings();
@@ -263,8 +263,8 @@ public class MainActivity extends Activity {
                 Window w = getWindow();
                 if (w == null) return;
                 w.addFlags(0x80000000); // FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
-                w.setStatusBarColor(light ? Color.parseColor("#F4F6FA") : Color.parseColor("#0B0E14"));
-                w.setNavigationBarColor(light ? Color.parseColor("#FFFFFF") : Color.parseColor("#111722"));
+                w.setStatusBarColor(light ? Color.parseColor("#F3F4F6") : Color.parseColor("#090A0D"));
+                w.setNavigationBarColor(light ? Color.parseColor("#F3F4F6") : Color.parseColor("#090A0D"));
                 View decor = w.getDecorView();
                 boolean usedNewApi = false;
                 if (Build.VERSION.SDK_INT >= 30) {
@@ -299,7 +299,7 @@ public class MainActivity extends Activity {
                     decor.setSystemUiVisibility(flags);
                 }
                 if (mWebView != null) {
-                    mWebView.setBackgroundColor(light ? 0xFFF4F6FA : 0xFF0B0E14);
+                    mWebView.setBackgroundColor(light ? 0xFFF3F4F6 : 0xFF090A0D);
                 }
             }
         });
