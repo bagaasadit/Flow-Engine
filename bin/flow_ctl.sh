@@ -844,7 +844,8 @@ apply_rom_key() {
             ;;
         disable_blurs)
             if command -v resetprop >/dev/null 2>&1; then
-                resetprop persist.sys.sf.disable_blurs "$v" >/dev/null 2>&1
+                [ "$v" = "0" ] && resetprop -p --delete persist.sys.sf.disable_blurs >/dev/null 2>&1 || true
+                resetprop -n persist.sys.sf.disable_blurs "$v" >/dev/null 2>&1
             else
                 setprop persist.sys.sf.disable_blurs "$v" >/dev/null 2>&1
             fi
@@ -1218,7 +1219,7 @@ cmd_status() {
     cat <<EOF
 {
   "ok": true,
-  "version": "v2.5.4",
+  "version": "v2.5.5",
   "daemon_pid": $dpid,
   "device": "$(json_esc "$DEVICE_NAME")",
   "sdk_int": ${SDK_INT:-0},
@@ -3106,7 +3107,7 @@ sync_rom_tweaks_from_android() {
             [ "$(get_conf disable_blurs 0)" != "$_ab" ] && put_conf disable_blurs "$_ab" >/dev/null
             if [ "$_ab" = "0" ] && [ "$(getprop persist.sys.sf.disable_blurs 2>/dev/null | tr -d '\r\n ')" = "1" ]; then
                 if command -v resetprop >/dev/null 2>&1; then
-                    resetprop persist.sys.sf.disable_blurs 0 >/dev/null 2>&1 || true
+                    resetprop -p --delete persist.sys.sf.disable_blurs >/dev/null 2>&1 || resetprop -n persist.sys.sf.disable_blurs 0 >/dev/null 2>&1 || true
                 else
                     setprop persist.sys.sf.disable_blurs 0 >/dev/null 2>&1 || true
                 fi
@@ -3147,17 +3148,6 @@ cmd_apply_boot() {
     apply_rom_key auto_restrict_bg "$(get_conf auto_restrict_bg 1)" >/dev/null
     apply_rom_key app_freezer "$(get_conf app_freezer 1)" >/dev/null
     cmd_apply_overlays boot >/dev/null
-
-    # Differentiate CFS cgroup cpu.shares cleanly on CONFIG_FAIR_GROUP_SCHED=y kernels
-    for _cg_pair in \
-        "/dev/cpuctl/top-app/cpu.shares:5120" \
-        "/dev/cpuctl/foreground/cpu.shares:4096" \
-        "/dev/cpuctl/background/cpu.shares:1024" \
-        "/dev/cpuctl/system-background/cpu.shares:1024"
-    do
-        _cg_p="${_cg_pair%:*}"; _cg_v="${_cg_pair##*:}"
-        [ -w "$_cg_p" ] && echo "$_cg_v" > "$_cg_p" 2>/dev/null || true
-    done
 
     # KCAL Display (apply only if customized)
     kp="$(get_conf kcal_preset stock)"
@@ -3871,7 +3861,7 @@ cmd_export_config() {
     cat <<EOF > "$out.tmp"
 {
   "flow_engine_backup": true,
-  "version": "v2.5.4",
+  "version": "v2.5.5",
   "exported_at": $now_ts,
   "config": $cfg_json,
   "gamelist": $glist_json,

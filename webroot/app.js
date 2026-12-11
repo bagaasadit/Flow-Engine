@@ -1257,7 +1257,6 @@
     const zramAlg = String(hc.zram_alg || "zRAM").toUpperCase();
     const upMig = Number(hc.sched_upmigrate ?? -1);
     const dnMig = Number(hc.sched_downmigrate ?? -1);
-    const tracerOff = hc.traced_enabled === "0" || hc.traced_enabled === "";
     const checks = d.is_flow_kernel ? [
       ["flow_engined", Number(d.daemon_pid || 0) > 0, Number(d.daemon_pid || 0) > 0 ? "OK" : "WAIT"],
       [`${zramGb > 0 ? zramGb + "G " : ""}${zramAlg}`, Number(hc.zram_bytes || 0) >= 2147483648, zramAlg],
@@ -1266,16 +1265,16 @@
       [`IO ${hc.io_sched || "-"}`, !!hc.io_sched, hc.io_sched || "--"],
       [t("hc.rt_uclamp"), Number(hc.uclamp_rt) > 0, String(hc.uclamp_rt ?? "--")],
       [`Migrate ${upMig}/${dnMig}`, upMig > dnMig && upMig > 0, `${upMig}/${dnMig}`],
-      [t("hc.tracer_off"), tracerOff, tracerOff ? "OFF" : "ON"],
+      [t("hc.bypass_hw"), caps.bypass_supported !== false, caps.bypass_supported !== false ? "OK" : "N/A"],
     ] : [
       ["flow_engined", Number(d.daemon_pid || 0) > 0, Number(d.daemon_pid || 0) > 0 ? "OK" : "WAIT"],
       [`${zramGb > 0 ? zramGb + "G " : ""}${zramAlg}`, Number(hc.zram_bytes || 0) >= 1073741824, zramAlg],
+      [t("hc.mglru"), Number(hc.mglru || 0) > 0, Number(hc.mglru || 0) > 0 ? "ON" : "OFF"],
       [`IO ${hc.io_sched || "-"}`, !!hc.io_sched, hc.io_sched || "--"],
       [`TCP ${String(hc.tcp_cc || "-").toUpperCase()}`, !!hc.tcp_cc, String(hc.tcp_cc || "--").toUpperCase()],
       [t("hc.bypass_hw"), caps.bypass_supported !== false, caps.bypass_supported !== false ? "OK" : "N/A"],
       [t("hc.cur_lim_hw"), caps.cur_limit_supported !== false, caps.cur_limit_supported !== false ? "OK" : "N/A"],
       [t("hc.gpu_ok"), caps.gpu_available !== false, caps.gpu_available !== false ? "OK" : "N/A"],
-      [t("hc.tracer_off"), tracerOff, tracerOff ? "OFF" : "ON"],
     ];
     let okCount = 0;
     grid.innerHTML = checks.map(([lbl, ok, badge]) => {
@@ -1387,14 +1386,14 @@
       }
     }
 
-    setText("hero-ver-badge", d.version || "v2.5.4");
+    setText("hero-ver-badge", d.version || "v2.5.5");
     setText("hero-kver", d.kernel_version || "--");
 
     // About & Settings Sheet info
     setText("ab-device", d.device || "--");
     setText("ab-android", `SDK ${d.sdk_int || "--"}`);
     setText("ab-kernel", d.kernel_version || "--");
-    setText("ab-ver", d.version || "v2.5.4");
+    setText("ab-ver", d.version || "v2.5.5");
 
     // Capabilities UI visibility
     const bypassOk = caps.bypass_supported !== false;

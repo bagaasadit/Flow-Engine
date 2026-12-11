@@ -41,7 +41,6 @@ INCLUDE_PATHS = [
     "system/product/overlay/FlowScrollSilky.apk",
     "system/product/overlay/FlowScrollSnappy.apk",
     "system/product/overlay/FlowTouchResponsive.apk",
-    "payloads/miatoll/powerhint.json",
     "webroot/index.html",
     "webroot/style.css",
     "webroot/i18n.js",

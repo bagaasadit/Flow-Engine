@@ -32,7 +32,7 @@
 #define CLOCK_BOOTTIME_ALARM 9
 #endif
 
-#define FLOW_ENGINE_VERSION "v2.5.4"
+#define FLOW_ENGINE_VERSION "v2.5.5"
 #define APP_LABELS_PATH "/data/adb/flow_engine/run/app_labels.json"
 #define APP_ICONS_DIR "/data/adb/flow_engine/run/icons"
 #define THUMBS_DIR "/data/adb/flow_engine/run/thumbs"
@@ -3710,175 +3710,6 @@ static int count_noncomment_lines_cached(const char *path) {
     return cached;
 }
 
-typedef struct {
-    pid_t launcher_pid;
-    pid_t sysui_pid;
-    pid_t sf_pid;
-    pid_t applied_launcher_pid;
-    pid_t applied_sysui_pid;
-    pid_t applied_sf_pid;
-    char uid_low_paths[3][256];
-    char pid_low_paths[3][256];
-    int did_apply;
-    int protected_count;
-    int active;
-    time_t last_check_ts;
-    time_t last_miss_scan_ts;
-} UiShieldState;
-
-static int pid_matches_cmdline(pid_t pid, const char *target) {
-    if (pid <= 1) return 0;
-    char path[64], cmd[160];
-    snprintf(path, sizeof(path), "/proc/%ld/cmdline", (long)pid);
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) return 0;
-    ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
-    close(fd);
-    if (n <= 0) return 0;
-    cmd[n] = '\0';
-    return strcmp(cmd, target) == 0;
-}
-
-static pid_t find_pid_by_cmdline(const char *target) {
-    DIR *d = opendir("/proc");
-    if (!d) return 0;
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
-        if (!isdigit((unsigned char)de->d_name[0])) continue;
-        pid_t pid = (pid_t)atol(de->d_name);
-        if (pid_matches_cmdline(pid, target)) {
-            closedir(d);
-            return pid;
-        }
-    }
-    closedir(d);
-    return 0;
-}
-
-/* Protect a single process cgroup v2 leaf via bounded memory.low (never "max"). */
-static int set_pid_memcg_low(pid_t pid, const char *low_bytes, const char *parent_low_bytes,
-                             int is_system, char *out_uid_low, size_t uid_sz,
-                             char *out_pid_low, size_t pid_sz) {
-    if (pid <= 1) return 0;
-    char cgpath[64], line[256], rel[180] = {0};
-    snprintf(cgpath, sizeof(cgpath), "/proc/%ld/cgroup", (long)pid);
-    FILE *f = fopen(cgpath, "r");
-    if (!f) return 0;
-    while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "0::", 3) == 0) {
-            char *p = line + 3;
-            size_t len = strlen(p);
-            while (len > 0 && (p[len - 1] == '\n' || p[len - 1] == '\r')) p[--len] = '\0';
-            snprintf(rel, sizeof(rel), "%.179s", p);
-            break;
-        }
-    }
-    fclose(f);
-
-    const char *prefix = is_system ? "/system/" : "/apps/";
-    size_t plen = strlen(prefix);
-    if (strncmp(rel, prefix, plen) != 0 || strstr(rel, "/pid_") == NULL) {
-        return 0;
-    }
-    char uid_dir[180];
-    snprintf(uid_dir, sizeof(uid_dir), "%.179s", rel);
-    char *slash = strrchr(uid_dir, '/');
-    if (!slash || slash <= uid_dir + plen) return 0;
-    *slash = '\0';
-
-    char parent_low[256], uid_low[256], pid_low[256];
-    snprintf(parent_low, sizeof(parent_low), "/sys/fs/cgroup/%s/memory.low",
-             is_system ? "system" : "apps");
-    snprintf(uid_low, sizeof(uid_low), "/sys/fs/cgroup%s/memory.low", uid_dir);
-    snprintf(pid_low, sizeof(pid_low), "/sys/fs/cgroup%s/memory.low", rel);
-
-    char cur[32] = {0};
-    if (read_file_str(parent_low, cur, sizeof(cur)) == 0 && strcmp(cur, parent_low_bytes) != 0) {
-        if (write_file_str(parent_low, parent_low_bytes) != 0) return 0;
-    }
-    cur[0] = '\0';
-    if (read_file_str(uid_low, cur, sizeof(cur)) == 0 && strcmp(cur, low_bytes) != 0) {
-        if (write_file_str(uid_low, low_bytes) != 0) return 0;
-    }
-    cur[0] = '\0';
-    if (read_file_str(pid_low, cur, sizeof(cur)) != 0 || strcmp(cur, low_bytes) != 0) {
-        if (write_file_str(pid_low, low_bytes) != 0) return 0;
-    }
-    if (out_uid_low && uid_sz > 0) snprintf(out_uid_low, uid_sz, "%.255s", uid_low);
-    if (out_pid_low && pid_sz > 0) snprintf(out_pid_low, pid_sz, "%.255s", pid_low);
-    return 1;
-}
-
-static void sync_ui_memcg_shield(UiShieldState *us, const HwCaps *hc, time_t now, int force) {
-    if (!force && us->last_check_ts > 0 && (now - us->last_check_ts) < 60) return;
-    us->last_check_ts = now;
-    if (!hc || hc->mem_total_mb < 5500 || access("/sys/fs/cgroup/apps/memory.low", W_OK) != 0) {
-        us->protected_count = 0;
-        us->active = 0;
-        return;
-    }
-    const char *launcher = (hc->home_launcher[0]) ? hc->home_launcher : "com.android.launcher3";
-    int l_ok = pid_matches_cmdline(us->launcher_pid, launcher);
-    int s_ok = pid_matches_cmdline(us->sysui_pid, "com.android.systemui");
-    int f_ok = pid_matches_cmdline(us->sf_pid, "/system/bin/surfaceflinger");
-
-    if (!l_ok) us->launcher_pid = 0;
-    if (!s_ok) us->sysui_pid = 0;
-    if (!f_ok) us->sf_pid = 0;
-
-    if ((!l_ok || !s_ok || !f_ok) &&
-        (force || us->last_miss_scan_ts == 0 || (now - us->last_miss_scan_ts) >= 300)) {
-        if (!l_ok) us->launcher_pid = find_pid_by_cmdline(launcher);
-        if (!s_ok) us->sysui_pid = find_pid_by_cmdline("com.android.systemui");
-        if (!f_ok) us->sf_pid = find_pid_by_cmdline("/system/bin/surfaceflinger");
-        us->last_miss_scan_ts = now;
-    }
-
-    if (!force && us->active &&
-        us->launcher_pid > 1 && us->sysui_pid > 1 && us->sf_pid > 1 &&
-        us->launcher_pid == us->applied_launcher_pid &&
-        us->sysui_pid == us->applied_sysui_pid &&
-        us->sf_pid == us->applied_sf_pid) {
-        return;
-    }
-
-    int ok_l = set_pid_memcg_low(us->launcher_pid, "201326592", "402653184", 0,
-                                 us->uid_low_paths[0], sizeof(us->uid_low_paths[0]),
-                                 us->pid_low_paths[0], sizeof(us->pid_low_paths[0]));
-    int ok_s = set_pid_memcg_low(us->sysui_pid, "201326592", "402653184", 0,
-                                 us->uid_low_paths[1], sizeof(us->uid_low_paths[1]),
-                                 us->pid_low_paths[1], sizeof(us->pid_low_paths[1]));
-    int ok_f = set_pid_memcg_low(us->sf_pid, "50331648", "50331648", 1,
-                                 us->uid_low_paths[2], sizeof(us->uid_low_paths[2]),
-                                 us->pid_low_paths[2], sizeof(us->pid_low_paths[2]));
-
-    if (ok_l && ok_s && us->uid_low_paths[0][0] &&
-        strcmp(us->uid_low_paths[0], us->uid_low_paths[1]) == 0) {
-        write_file_str(us->uid_low_paths[0], "402653184");
-    }
-
-    int ok = ok_l + ok_s + ok_f;
-    if (ok > 0) us->did_apply = 1;
-    us->applied_launcher_pid = ok_l ? us->launcher_pid : 0;
-    us->applied_sysui_pid = ok_s ? us->sysui_pid : 0;
-    us->applied_sf_pid = ok_f ? us->sf_pid : 0;
-    us->protected_count = ok;
-    us->active = (ok >= 2) ? 1 : 0;
-}
-
-static void clear_ui_memcg_shield(UiShieldState *us) {
-    if (!us || !us->did_apply) return;
-    for (int i = 0; i < 3; i++) {
-        if (us->pid_low_paths[i][0]) write_file_str(us->pid_low_paths[i], "0");
-        if (us->uid_low_paths[i][0]) write_file_str(us->uid_low_paths[i], "0");
-    }
-    write_file_str("/sys/fs/cgroup/apps/memory.low", "0");
-    write_file_str("/sys/fs/cgroup/system/memory.low", "0");
-    us->did_apply = 0;
-    us->active = 0;
-    us->protected_count = 0;
-}
-
 static void enter_battery_saver(BatterySaverState *bs, const char *level, const HwCaps *hc) {
     if (!bs->active) {
         for (int i = 0; i < hc->cluster_count && i < MAX_CLUSTERS; i++) {
@@ -4578,7 +4409,6 @@ static void write_state_json(const HwCaps *hw,
                              const HealthTracker *ht,
                              const GameSession *gs,
                              const BatterySaverState *bs,
-                             const UiShieldState *us,
                              int sleep_active,
                              const char *charge_state,
                              double cpu_temp,
@@ -4810,15 +4640,14 @@ static void write_state_json(const HwCaps *hw,
             "    \"sched_downmigrate\": %ld,\n"
             "    \"compaction_proact\": %ld,\n"
             "    \"compact_stall\": %ld,\n"
-            "    \"ui_memcg_shield\": %s\n"
+            "    \"ui_memcg_shield\": false\n"
             "  },\n"
             "  \"tuning\": {\n",
             mem_total_mb, mem_avail_mb, swap_total_mb, swap_free_mb,
             stor_total_gb, stor_used_gb, stor_free_gb, stor_pct,
             zram_bytes, esc_zalg, mglru, esc_tcp, esc_io, wbt_us,
             su_up, su_d0, su_d6, esc_cpubg, esc_lmk, esc_usap, esc_tr,
-            uclamp_rt, upmig, downmig, cproact, cstall,
-            us->active ? "true" : "false");
+            uclamp_rt, upmig, downmig, cproact, cstall);
     fprintf(f, "    \"cpu_little\": {\"gov\":\"%s\",\"min\":%ld,\"max\":%ld,\"avail_govs\":",
             esc_p0gov, p0_min, p0_max);
     fput_json_str(f, cl ? cl->avail_govs : "");
@@ -11347,8 +11176,6 @@ int main(int argc, char **argv) {
         memset(&tgs, 0, sizeof(tgs));
         BatterySaverState tbs;
         memset(&tbs, 0, sizeof(tbs));
-        UiShieldState tus;
-        memset(&tus, 0, sizeof(tus));
         long mt = 0, ma = 0, st = 0, sf = 0;
         double stg = 0, sug = 0, sfg = 0;
         int spct = 0;
@@ -11360,7 +11187,7 @@ int main(int argc, char **argv) {
         update_qs_snapshot(&tcfg, &tbatt, &tbs, &tgs, 0, cst);
         write_live_json(&thw, &tcpu, &tbatt, &tcs, &tht, &tgs, &tbs, 0, cst, ct, stp, scr,
                         mt, ma, st, sf, stg, sug, sfg, spct, 0, -1, -1);
-        write_state_json(&thw, &tcpu, &tcfg, &tbatt, &tcs, &tht, &tgs, &tbs, &tus, 0, cst, ct, stp, scr,
+        write_state_json(&thw, &tcpu, &tcfg, &tbatt, &tcs, &tht, &tgs, &tbs, 0, cst, ct, stp, scr,
                          mt, ma, st, sf, stg, sug, sfg, spct, 0, -1, -1);
         if (ipc_init_server() != 0) return 1;
         printf("{\"port\":%d,\"token\":\"%s\"}\n", g_ipc_port, g_ipc_token);
@@ -11529,11 +11356,8 @@ int main(int argc, char **argv) {
     double stor_total_gb = 0.0, stor_used_gb = 0.0, stor_free_gb = 0.0;
     int stor_pct = 0;
 
-    UiShieldState us;
-    memset(&us, 0, sizeof(us));
     if (!mode_once) {
         recover_stale_runtime_guards(&hw);
-        sync_ui_memcg_shield(&us, &hw, time(NULL), 1);
         if (access(SLEEP_SNAP_PATH, F_OK) == 0 && is_screen_on(&hw)) {
             run_quiet_cmd_tmo(CTL_BIN_PATH " sleep_exit", 45);
         }
@@ -12188,11 +12012,7 @@ int main(int argc, char **argv) {
                 g_dyn_hi_ts = now;
                 pthread_mutex_unlock(&g_cache_mu);
                 write_hw_caps_env(&hw);
-                sync_ui_memcg_shield(&us, &hw, now, 1);
             }
-        }
-        if (!mode_once) {
-            sync_ui_memcg_shield(&us, &hw, now, 0);
         }
         if (!mode_once && !is_bypass_test_active()) {
             if (!fired_charge_alert_this_tick) {
@@ -12250,7 +12070,7 @@ int main(int argc, char **argv) {
             game_transition || saver_transition || usb_switched ||
             (webui_fg && (!prev_webui_fg || (now - last_state_write >= 5))) ||
             (screen_on && (now - last_state_write >= 30))) {
-            write_state_json(&hw, &cpu_live, &cfg, &batt, &cs, &ht, &gs, &bs, &us, auto_sleep_active, charge_state,
+            write_state_json(&hw, &cpu_live, &cfg, &batt, &cs, &ht, &gs, &bs, auto_sleep_active, charge_state,
                              cpu_temp, skin_temp, screen_on,
                              mem_total_mb, mem_avail_mb, swap_total_mb, swap_free_mb,
                              stor_total_gb, stor_used_gb, stor_free_gb, stor_pct,
@@ -12429,7 +12249,6 @@ int main(int argc, char **argv) {
         }
         if (auto_sleep_active) run_quiet_cmd(CTL_BIN_PATH " sleep_exit");
         if (bs.active) exit_battery_saver(&bs, &hw);
-        clear_ui_memcg_shield(&us);
         if (bypass_notif_state > 0) run_quiet_cmd(CTL_BIN_PATH " notify_bypass clear");
         if (saver_notif_state > 0) run_quiet_cmd(CTL_BIN_PATH " notify_saver clear");
         if (temp_warn_active) run_quiet_cmd(CTL_BIN_PATH " notify_temp_warn clear");

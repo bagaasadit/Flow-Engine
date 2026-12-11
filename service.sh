@@ -9,21 +9,6 @@ done
 # Let Android settings/overlay/device_config services settle briefly
 sleep 3
 
-# Reload PowerHAL ONLY if Flow Engine's miatoll powerhint.json overlay is active and AIDL PowerHAL is present
-PH_MOD="$MODDIR/vendor/etc/powerhint.json"
-[ -f "$PH_MOD" ] || PH_MOD="$MODDIR/system/vendor/etc/powerhint.json"
-if [ -f "$PH_MOD" ] && [ -f /vendor/etc/powerhint.json ] && [ -n "$(getprop init.svc.vendor.power-hal-aidl 2>/dev/null)" ]; then
-    chcon u:object_r:vendor_configs_file:s0 "$PH_MOD" >/dev/null 2>&1 || true
-    stop vendor.power-hal-aidl >/dev/null 2>&1
-    sleep 1
-    start vendor.power-hal-aidl >/dev/null 2>&1
-fi
-
-if [ "$(getprop persist.traced.enable 2>/dev/null)" = "0" ]; then
-    stop traced >/dev/null 2>&1 || true
-    stop traced_probes >/dev/null 2>&1 || true
-fi
-
 # Wait briefly for PackageManager / Settings binder readiness before probing caps and applying boot config
 _pw=0
 while [ "$_pw" -lt 30 ] && ! pm path android >/dev/null 2>&1; do
@@ -47,7 +32,7 @@ if [ -f "$APK_SRC" ]; then
     (
         COMP_PKG="com.flow.monitor.ui"
         TARGET_VC="$(sed -n 's/^versionCode=//p' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | tr -dc '0-9')"
-        [ -n "$TARGET_VC" ] || TARGET_VC=252
+        [ -n "$TARGET_VC" ] || TARGET_VC=255
         _w=0
         while [ "$_w" -lt 150 ]; do
             if [ -d /data/user/0/android ] && pm path android >/dev/null 2>&1; then

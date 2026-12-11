@@ -166,11 +166,17 @@ do
 done
 
 if command -v resetprop >/dev/null 2>&1; then
-    resetprop --delete persist.sys.sf.disable_blurs >/dev/null 2>&1 || resetprop persist.sys.sf.disable_blurs 0 >/dev/null 2>&1
-    resetprop --delete persist.traced.enable >/dev/null 2>&1 || resetprop persist.traced.enable 1 >/dev/null 2>&1
+    resetprop -p --delete persist.sys.sf.disable_blurs >/dev/null 2>&1 || true
+    [ "$(getprop persist.sys.sf.disable_blurs 2>/dev/null | tr -d '\r\n ')" = "1" ] && \
+        resetprop -n persist.sys.sf.disable_blurs 0 >/dev/null 2>&1 || true
+    if [ "$(getprop persist.traced.enable 2>/dev/null | tr -d '\r\n ')" = "0" ]; then
+        resetprop -p --delete persist.traced.enable >/dev/null 2>&1 || true
+        [ "$(getprop persist.traced.enable 2>/dev/null | tr -d '\r\n ')" != "1" ] && \
+            resetprop -n persist.traced.enable 1 >/dev/null 2>&1 || true
+    fi
 else
-    setprop persist.sys.sf.disable_blurs 0 >/dev/null 2>&1
-    setprop persist.traced.enable 1 >/dev/null 2>&1
+    [ "$(getprop persist.sys.sf.disable_blurs 2>/dev/null | tr -d '\r\n ')" = "1" ] && setprop persist.sys.sf.disable_blurs 0 >/dev/null 2>&1 || true
+    [ "$(getprop persist.traced.enable 2>/dev/null | tr -d '\r\n ')" = "0" ] && setprop persist.traced.enable 1 >/dev/null 2>&1 || true
 fi
 
 # Restore factory KCAL display calibration

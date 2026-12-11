@@ -1,5 +1,6 @@
 #!/system/bin/sh
-# Conditionally apply Flow-X calibrated userspace properties on miatoll / Flow kernels only.
+# Zero-Trace RAM-only (-n) logd noise silencing for miatoll / Flow kernels.
+# Preserves stock ROM / kernel ro.lmk.*, dalvik.vm.usap_pool_enabled, and persistent props.
 
 export PATH="/system/bin:/vendor/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:${PATH}"
 
@@ -22,19 +23,7 @@ case "$(uname -r 2>/dev/null)" in
 esac
 
 if [ "$_is_miatoll" = "1" ] || [ "$_is_flow" = "1" ]; then
-    # 1. Calibrate lmkd to Flow-X 4 GiB zRAM (A/B proven 70/20/50)
-    resetprop -n ro.lmk.swap_free_low_percentage 20 >/dev/null 2>&1
-    resetprop -n ro.lmk.psi_partial_stall_ms 70 >/dev/null 2>&1
-    resetprop -n ro.lmk.psi_complete_stall_ms 700 >/dev/null 2>&1
-    resetprop -n ro.lmk.thrashing_limit 50 >/dev/null 2>&1
-    resetprop -n ro.lmk.thrashing_limit_decay 10 >/dev/null 2>&1
-    resetprop -n ro.lmk.kill_timeout_ms 100 >/dev/null 2>&1
-
-    # 2. Re-enable Android USAP pre-fork pool for faster cold app launches
-    resetprop -n dalvik.vm.usap_pool_enabled true >/dev/null 2>&1
-
-    # 3. Disable unused Perfetto developer tracer & silence top logd spammers
-    resetprop persist.traced.enable 0 >/dev/null 2>&1
+    # Silence non-critical top logd spammers using RAM-only resetprop (-n)
     resetprop -n log.tag.vendor.qti.vibratorOL E >/dev/null 2>&1
     resetprop -n log.tag.stats_log E >/dev/null 2>&1
     resetprop -n log.tag.APM_AudioPolicyManager E >/dev/null 2>&1

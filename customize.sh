@@ -5,7 +5,7 @@ POSTFSDATA=true
 LATESTARTSERVICE=true
 
 ui_print "*****************************************"
-ui_print " Flow Engine v2.5.4 — Native & Universal "
+ui_print " Flow Engine v2.5.5 — Native & Universal "
 ui_print "*****************************************"
 
 # Architecture check (arm64-v8a / aarch64 binary)
@@ -104,13 +104,23 @@ elif [ ! -d /product/overlay ]; then
 fi
 rmdir "$MODPATH/system/product" 2>/dev/null || true
 
-# Gate miatoll-specific PowerHAL config strictly to verified miatoll devices
-if [ "$_is_miatoll" = "1" ] && [ -f /vendor/etc/powerhint.json ] && [ -f "$MODPATH/payloads/miatoll/powerhint.json" ]; then
-    ui_print "- Device: ${_dev_name:-miatoll} -> installing calibrated PowerHAL config"
-    mkdir -p "$MODPATH/system/vendor/etc"
-    cp -f "$MODPATH/payloads/miatoll/powerhint.json" "$MODPATH/system/vendor/etc/powerhint.json"
-else
-    ui_print "- Skipping miatoll-only PowerHAL overlay (preserving ROM powerhint.json)"
+# Preserve stock ROM / kernel PowerHAL powerhint.json cleanly (Zero-Regression policy)
+ui_print "- Preserving ROM stock PowerHAL config (powerhint.json)"
+
+# One-time cleanup of legacy <= v2.5.4 persistent props (Zero-Trace migration)
+if command -v resetprop >/dev/null 2>&1; then
+    _prev_vc="$(sed -n 's/^versionCode=//p' /data/adb/modules/flow_engine/module.prop 2>/dev/null | head -n 1 | tr -dc '0-9')"
+    case "$_prev_vc" in ''|*[!0-9]*) _prev_vc=0 ;; esac
+    if [ "$_prev_vc" -gt 0 ] && [ "$_prev_vc" -le 255 ] && [ "$(getprop persist.traced.enable 2>/dev/null | tr -d '\r\n ')" = "0" ]; then
+        resetprop -p --delete persist.traced.enable >/dev/null 2>&1 || true
+        resetprop -n persist.traced.enable 1 >/dev/null 2>&1 || true
+    fi
+    _cur_blur="$(getprop persist.sys.sf.disable_blurs 2>/dev/null | tr -d '\r\n ')"
+    if [ -n "$_cur_blur" ]; then
+        resetprop -p --delete persist.sys.sf.disable_blurs >/dev/null 2>&1 || true
+        [ "$_cur_blur" = "1" ] && [ "$(settings get global disable_window_blurs 2>/dev/null | tr -d '\r\n ')" = "1" ] && \
+            resetprop -n persist.sys.sf.disable_blurs 1 >/dev/null 2>&1 || true
+    fi
 fi
 
 ui_print "- Setting permissions..."
@@ -122,6 +132,5 @@ set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 [ -f "$MODPATH/app/FlowEngine.apk" ] && set_perm "$MODPATH/app/FlowEngine.apk" 0 0 0644
-[ -f "$MODPATH/system/vendor/etc/powerhint.json" ] && chcon u:object_r:vendor_configs_file:s0 "$MODPATH/system/vendor/etc/powerhint.json" 2>/dev/null || true
 
 ui_print "- Done! Reboot once, then open the Flow Engine app (or add Quick Settings tiles / use Root Manager WebUI)."

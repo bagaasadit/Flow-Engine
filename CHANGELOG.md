@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.5.5
+- **Zero-Regression & Pure-Kernel Parity Cleanup (`customize.sh`, `post-fs-data.sh`, `service.sh`, `flow_ctl.sh`, `flow_engined.c`):**
+  - Removed the `miatoll` `powerhint.json` overlay that capped GPU `scaling_max_freq` (`750 → 430 MHz`) and forced `1500 ms` `LAUNCH` boost, preserving stock ROM/kernel PowerHAL behavior.
+  - Removed `sync_ui_memcg_shield()` / `UiShieldState` cgroup v2 `memory.low` (`432 MiB`) pinning so hot-app retention and Launcher transitions no longer compete with unnecessary memory pressure.
+  - Removed forced `ro.lmk.*` 4 GiB overrides and `dalvik.vm.usap_pool_enabled=true` from `post-fs-data.sh`, and stopped overriding `/dev/cpuctl/*/cpu.shares` (`5120/4096/1024`) in `flow_ctl.sh`.
+  - Eliminated persistent property residue when disabled (`Zero-Trace` compliance): removed permanent `resetprop persist.traced.enable 0` (plus `stop traced`), switched `disable_blurs` runtime sync to RAM-only `resetprop -n persist.sys.sf.disable_blurs`, and replaced the WebUI `System Tracer Off` check with `Bypass Hardware` / `MGLRU`.
+  - Hardened Zero-Trace upgrade & uninstall cleanup (`customize.sh`, `uninstall.sh`, `flow_ctl.sh`): portable `resetprop -p --delete` with conditional RAM-only `-n` fallback (never writing new persistent entries on clean uninstall) and one-time migration clearing legacy `<= v2.5.4` persistent properties on upgrade.
+
 ## v2.5.4
 - **Deep Sleep Alarm Timers (`flow_engined.c`):** Replaced `CLOCK_MONOTONIC`-based `poll()` screen-off delays with `timerfd_create(CLOCK_BOOTTIME_ALARM)` + `CLOCK_BOOTTIME` timebases for `agg_doze` (`3m`), `auto_sleep` (`3m`), and `hibernator` (`10m`), automatically disarming when the screen wakes or USB charger is connected.
 - **Native Quick Doze & Guards (`flow_ctl.sh`, `flow_engined.c`):** Added `cmd_doze_exit`, `doze_enter` verification (`cmd deviceidle get deep` / `get force`), `upcoming_alarm` handling with `{5m, 15m, 30m, 60m}` exponential backoff, periodic Deep Doze re-verification (`5m`), native `enable_quick_doze` gating (disabling `sns_smd` motion interrupts only while forced into Deep Doze without blocking live sensors or `deep-maint`), and skip guards for active Hotspot/USB/BT tethering, media playback, and voice/VoIP calls across both `doze_enter` and `sleep_enter`.

@@ -6,13 +6,13 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ## Download & OTA Support
 
-* **Latest Release (`v2.5.4`):** [`Flow-Engine-v2.5.4.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.4/Flow-Engine-v2.5.4.zip) (`687,871 bytes`)
-  * **SHA-256:** `8925c7923bca1bddacdc327f4caa6b48bb8c519795402db970990447e304e134`
+* **Latest Release (`v2.5.5`):** [`Flow-Engine-v2.5.5.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.5/Flow-Engine-v2.5.5.zip) (`684,145 bytes`)
+  * **SHA-256:** `8553609adf6a849e86b6f0b3572d942fd91ad31ecd1f8cbaf72d611d26c82527`
 * **OTA Auto-Update:** Built into `module.prop` via `update.json` for direct updates inside Magisk / KernelSU / BakaSU / APatch.
 
 ---
 
-## Core Architecture & Features (`v2.5.4`)
+## Core Architecture & Features (`v2.5.5`)
 
 1. **Zero-Root Companion App & 5 Quick Settings Tiles**
    * Automatically installs `com.flow.monitor.ui` without touching `/system` partitions.
@@ -39,7 +39,7 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ## Installation & Uninstallation
 
-1. Download [`Flow-Engine-v2.5.4.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.4/Flow-Engine-v2.5.4.zip).
+1. Download [`Flow-Engine-v2.5.5.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.5/Flow-Engine-v2.5.5.zip).
 2. Flash in **Magisk**, **KernelSU**, **BakaSU**, or **APatch** and **Reboot** once.
 3. Open the **Flow Engine** app from your launcher (or via your root manager WebUI).
 4. **Clean Uninstall:** Removing the module cleanly restores charging nodes, resets F2FS `gc_urgent` and Game Booster thermal/network state, unmounts `/system/etc/hosts`, deletes `flow_fw` `iptables`/`ip6tables` chains, resets ROM settings/overlays, and removes the Companion App on reboot.
