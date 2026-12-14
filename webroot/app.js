@@ -1282,6 +1282,7 @@
       if (String(v) === String(selectedVal)) opt.selected = true;
       sel.appendChild(opt);
     });
+    sel.dataset.lastVal = sel.value || "";
   }
 
   function updateSaverDesc() {
@@ -1374,14 +1375,14 @@
       }
     }
 
-    setText("hero-ver-badge", d.version || "v2.5.7");
+    setText("hero-ver-badge", d.version || "v2.5.8");
     setText("hero-kver", d.kernel_version || "--");
 
     // About & Settings Sheet info
     setText("ab-device", d.device || "--");
     setText("ab-android", `SDK ${d.sdk_int || "--"}`);
     setText("ab-kernel", d.kernel_version || "--");
-    setText("ab-ver", d.version || "v2.5.7");
+    setText("ab-ver", d.version || "v2.5.8");
 
     // Capabilities UI visibility
     const bypassOk = caps.bypass_supported !== false;
@@ -1402,8 +1403,7 @@
         : t("chg.speed_max");
     }
     $("chg-speed-seg")?.querySelectorAll("button[data-cma]").forEach((b) => {
-      const cma = Number(b.getAttribute("data-cma") || 0);
-      b.classList.toggle("hidden", cma > 0 && stockMaxMa > 0 && cma > stockMaxMa);
+      b.classList.remove("hidden");
     });
 
     const kcalOk = caps.kcal_available !== false;
@@ -4868,13 +4868,35 @@
       ["sel-io", "io_sched"], ["sel-tcp", "tcp_cc"],
     ].forEach(([sid, tgt]) => {
       $(sid)?.addEventListener("change", async (e) => {
-        const r = await ctl("set_kernel", tgt, e.target.value);
+        const sel = e.target;
+        const nextVal = sel.value;
+        const prevVal = sel.dataset.lastVal ?? "";
+        sel.disabled = true;
+        let r = null;
+        try {
+          r = await ctl("set_kernel", tgt, nextVal);
+        } finally {
+          sel.disabled = false;
+        }
         if (r && r.ok) {
+          sel.dataset.lastVal = nextVal;
           if (lastStateData?.config) lastStateData.config.kernel_profile = "custom";
           setText("kern-prof-sub", t("kern.profile_sub", { prof: "custom" }));
-          showToast(`${tgt}: ${e.target.value}`);
+          showToast(`${tgt}: ${nextVal}`);
         } else {
-          showToast(t("toast.save_failed"));
+          const hasOpt = (v) => Boolean(v) && Array.from(sel.options).some((o) => o.value === v);
+          const revertVal = (r && typeof r.live === "string" && hasOpt(r.live))
+            ? r.live
+            : (hasOpt(prevVal) ? prevVal : (sel.options[0]?.value ?? ""));
+          sel.value = revertVal;
+          sel.dataset.lastVal = revertVal;
+          const errCode = (r && r.err) ? String(r.err) : "";
+          const msg = errCode === "kernel_write_denied"
+            ? t("kern.err_denied")
+            : (errCode === "invalid_kernel_value"
+              ? t("kern.err_invalid")
+              : (errCode ? `${t("toast.save_failed")} (${errCode})` : t("toast.save_failed")));
+          showToast(msg);
         }
       });
     });
@@ -5162,7 +5184,7 @@
     });
     $("btn-copy-diag")?.addEventListener("click", async () => {
       const payload = JSON.stringify({
-        version: lastStateData?.version || "v2.5.7",
+        version: lastStateData?.version || "v2.5.8",
         device: lastStateData?.device,
         sdk: lastStateData?.sdk_int,
         kernel: lastStateData?.kernel_version,

@@ -32,7 +32,7 @@
 #define CLOCK_BOOTTIME_ALARM 9
 #endif
 
-#define FLOW_ENGINE_VERSION "v2.5.7"
+#define FLOW_ENGINE_VERSION "v2.5.8"
 #define APP_LABELS_PATH "/data/adb/flow_engine/run/app_labels.json"
 #define APP_ICONS_DIR "/data/adb/flow_engine/run/icons"
 #define THUMBS_DIR "/data/adb/flow_engine/run/thumbs"
@@ -94,6 +94,8 @@
 #define USB_TYPE "/sys/class/power_supply/usb/real_type"
 #define USB_TYPE_ALT "/sys/class/power_supply/usb/type"
 #define STOCK_CHG_CUR_PATH "/dev/.flow_engine_stock_chg_ua"
+#define STOCK_CHG_MIN_UA 500000L
+#define STOCK_CHG_MAX_UA 20000000L
 #define HW_CAPS_ENV_PATH "/dev/.flow_engine_hw_caps.env"
 #define STOCK_TUNING_PATH "/dev/.flow_engine_stock_tuning.conf"
 
@@ -813,29 +815,64 @@ static int is_sysfs_truly_writable(const char *path) {
     return access(path, W_OK) == 0;
 }
 
-static long read_stock_charge_cur_ua(void) {
-    long v = read_file_long(STOCK_CHG_CUR_PATH, 0);
-    return (v >= 500000) ? v : 0;
+static long compute_stock_charge_hwm_ua(long current_ua, long saved_ua, long live_ua) {
+    long best = 0;
+    long vals[3] = { current_ua, saved_ua, live_ua };
+    for (int i = 0; i < 3; i++) {
+        long v = vals[i];
+        if (v >= STOCK_CHG_MIN_UA && v <= STOCK_CHG_MAX_UA && v > best) {
+            best = v;
+        }
+    }
+    return best;
 }
 
-static void snapshot_stock_charge_cur(const HwCaps *hc) {
-    if (!hc->cur_limit_supported) return;
-    if (access(STOCK_CHG_CUR_PATH, F_OK) == 0) return;
-    long v = 0;
+static long read_stock_charge_cur_ua(void) {
+    long v = read_file_long(STOCK_CHG_CUR_PATH, 0);
+    return (v >= STOCK_CHG_MIN_UA && v <= STOCK_CHG_MAX_UA) ? v : 0;
+}
+
+static long read_live_stock_charge_cur_ua(const HwCaps *hc) {
+    if (!hc || !hc->cur_limit_supported) return 0;
     if (hc->cur_limit_mode == 1) {
-        v = hc->stock_charge_max_ua;
-        if (v < 500000) v = read_file_long("/sys/class/power_supply/battery/constant_charge_current_max", 0);
-        if (v < 500000) v = read_file_long("/sys/class/power_supply/main/constant_charge_current_max", 0);
-    } else {
-        if (!hc->cur_max_path[0] || access(hc->cur_max_path, R_OK) != 0) return;
-        v = read_file_long(hc->cur_max_path, 0);
+        static const char *const stock_nodes[] = {
+            "/sys/class/power_supply/battery/constant_charge_current_max",
+            "/sys/class/power_supply/main/constant_charge_current_max",
+        };
+        long best = 0;
+        for (size_t i = 0; i < sizeof(stock_nodes) / sizeof(stock_nodes[0]); i++) {
+            long sv = read_file_long(stock_nodes[i], 0);
+            best = compute_stock_charge_hwm_ua(best, 0, sv);
+        }
+        return best;
     }
-    if (v < 500000) return;
-    int fd = open(STOCK_CHG_CUR_PATH, O_WRONLY | O_CREAT | O_EXCL, 0644);
-    if (fd < 0) return;
-    dprintf(fd, "%ld\n", v);
-    close(fd);
-    chmod(STOCK_CHG_CUR_PATH, 0644);
+    if (!hc->cur_max_path[0] || access(hc->cur_max_path, R_OK) != 0) return 0;
+    return compute_stock_charge_hwm_ua(0, 0, read_file_long(hc->cur_max_path, 0));
+}
+
+static int snapshot_stock_charge_cur(HwCaps *hc) {
+    if (!hc || !hc->cur_limit_supported) return 0;
+    long file_ua = read_stock_charge_cur_ua();
+    long live_ua = read_live_stock_charge_cur_ua(hc);
+    long prev_hw = hc->stock_charge_max_ua;
+    long best = compute_stock_charge_hwm_ua(prev_hw, file_ua, live_ua);
+    if (best < STOCK_CHG_MIN_UA) return 0;
+
+    int raised = (best > prev_hw);
+    hc->stock_charge_max_ua = best;
+
+    if (file_ua < best || access(STOCK_CHG_CUR_PATH, F_OK) != 0) {
+        char tmp[128];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", STOCK_CHG_CUR_PATH);
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            dprintf(fd, "%ld\n", best);
+            close(fd);
+            chmod(tmp, 0644);
+            rename(tmp, STOCK_CHG_CUR_PATH);
+        }
+    }
+    return raised;
 }
 
 static void restore_stock_charge_cur(const HwCaps *hc) {
@@ -1180,14 +1217,9 @@ static void probe_power_nodes(HwCaps *hc) {
         "/sys/class/power_supply/main/constant_charge_current_max",
     };
     hc->stock_charge_max_ua = read_stock_charge_cur_ua();
-    if (hc->stock_charge_max_ua < 500000) {
-        for (size_t i = 0; i < sizeof(stock_nodes) / sizeof(stock_nodes[0]); i++) {
-            long sv = read_file_long(stock_nodes[i], 0);
-            if (sv >= 500000) {
-                hc->stock_charge_max_ua = sv;
-                break;
-            }
-        }
+    for (size_t i = 0; i < sizeof(stock_nodes) / sizeof(stock_nodes[0]); i++) {
+        long sv = read_file_long(stock_nodes[i], 0);
+        hc->stock_charge_max_ua = compute_stock_charge_hwm_ua(hc->stock_charge_max_ua, 0, sv);
     }
 
     if (is_sysfs_truly_writable("/sys/class/qcom-battery/restrict_chg") &&
@@ -1206,7 +1238,7 @@ static void probe_power_nodes(HwCaps *hc) {
             if (is_sysfs_truly_writable(cur_nodes[i])) {
                 long v = read_file_long(cur_nodes[i], 0);
                 snprintf(hc->cur_max_path, sizeof(hc->cur_max_path), "%s", cur_nodes[i]);
-                if (hc->stock_charge_max_ua < 500000 && v >= 500000) hc->stock_charge_max_ua = v;
+                hc->stock_charge_max_ua = compute_stock_charge_hwm_ua(hc->stock_charge_max_ua, 0, v);
                 hc->cur_limit_mode = 2;
                 hc->cur_limit_supported = 1;
                 break;
@@ -4729,6 +4761,7 @@ static void write_state_json(const HwCaps *hw,
             "    \"bypass_supported\": %s,\n"
             "    \"bypass_method\": \"%s\",\n"
             "    \"cur_limit_supported\": %s,\n"
+            "    \"cur_limit_mode\": \"%s\",\n"
             "    \"stock_charge_max_ma\": %ld,\n"
             "    \"kcal_available\": %s,\n"
             "    \"rro_available\": %s,\n"
@@ -4752,7 +4785,9 @@ static void write_state_json(const HwCaps *hw,
             hw->has_kgsl_knobs ? "true" : "false",
             hw->io_sched_path[0] ? "true" : "false",
             hw->bypass_supported ? "true" : "false", esc_chg,
-            hw->cur_limit_supported ? "true" : "false", hw->stock_charge_max_ua / 1000,
+            hw->cur_limit_supported ? "true" : "false",
+            (hw->cur_limit_mode == 1) ? "qcom_restrict" : ((hw->cur_limit_mode == 2) ? "sysfs_fcc" : "none"),
+            hw->stock_charge_max_ua / 1000,
             kcal_avail ? "true" : "false",
             hw->rro_available ? "true" : "false",
             hw->game_mode_supported ? "true" : "false",
@@ -11253,6 +11288,7 @@ int main(int argc, char **argv) {
             "  \"bypass_supported\": %s,\n"
             "  \"bypass_method\": \"%s\",\n"
             "  \"cur_limit_supported\": %s,\n"
+            "  \"cur_limit_mode\": \"%s\",\n"
             "  \"stock_charge_max_ma\": %ld,\n"
             "  \"current_invert\": %d,\n"
             "  \"current_div\": %ld,\n"
@@ -11284,7 +11320,9 @@ int main(int argc, char **argv) {
             eio, eback, edrm,
             shw.cpu_zone, shw.skin_zone,
             shw.bypass_supported ? "true" : "false", ecsw,
-            shw.cur_limit_supported ? "true" : "false", shw.stock_charge_max_ua / 1000,
+            shw.cur_limit_supported ? "true" : "false",
+            (shw.cur_limit_mode == 1) ? "qcom_restrict" : ((shw.cur_limit_mode == 2) ? "sysfs_fcc" : "none"),
+            shw.stock_charge_max_ua / 1000,
             shw.current_invert, shw.current_div,
             shw.kcal_available ? "true" : "false",
             shw.rro_available ? "true" : "false",
@@ -11482,6 +11520,7 @@ int main(int argc, char **argv) {
     time_t last_limit_alert_ts = 0;
     int thermal_guard_notified = 0;
     time_t last_home_retry_ts = 0;
+    time_t last_stock_chg_chk = 0;
     time_t last_cycle_save = time(NULL);
     time_t last_tel_save = last_cycle_save;
     time_t last_tel_write = 0;
@@ -11873,6 +11912,7 @@ int main(int argc, char **argv) {
         const char *charge_state = "discharging";
         int want_charge = 1;
         int wrote_chg_hw = 0;
+        int stock_chg_raised = 0;
         if (batt.capacity <= 5) low_batt_override = 1;
         else if (batt.capacity >= 8) low_batt_override = 0;
 
@@ -11966,14 +12006,23 @@ int main(int argc, char **argv) {
                 }
                 if (want_charge == 1 && hw.cur_limit_supported && hw.cur_max_path[0]) {
                     if (cfg.charge_current_limit_ma > 0) {
-                        snapshot_stock_charge_cur(&hw);
-                        long stock_ua = hw.stock_charge_max_ua;
-                        if (stock_ua < 500000) stock_ua = read_stock_charge_cur_ua();
-                        long max_ma = (stock_ua >= 500000) ? (stock_ua / 1000) : 12000;
-                        if (max_ma < 500) max_ma = 500;
+                        if (hw.cur_limit_mode == 1 || !daemon_modified_cur) {
+                            if (snapshot_stock_charge_cur(&hw)) {
+                                write_hw_caps_env(&hw);
+                                stock_chg_raised = 1;
+                            }
+                        }
                         long ma = cfg.charge_current_limit_ma;
                         if (ma < 500) ma = 500;
-                        if (ma > max_ma) ma = max_ma;
+                        if (hw.cur_limit_mode == 1) {
+                            if (ma > 12000) ma = 12000;
+                        } else {
+                            long stock_ua = hw.stock_charge_max_ua;
+                            if (stock_ua < STOCK_CHG_MIN_UA) stock_ua = read_stock_charge_cur_ua();
+                            long max_ma = (stock_ua >= STOCK_CHG_MIN_UA) ? (stock_ua / 1000) : 12000;
+                            if (max_ma < 500) max_ma = 500;
+                            if (ma > max_ma) ma = max_ma;
+                        }
                         long ua = ma * 1000;
                         time_t now_cur = time(NULL);
                         int need_cur_write = (ua != last_applied_cur_ua);
@@ -12142,6 +12191,15 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        if (!mode_once && hw.cur_limit_supported &&
+            (hw.cur_limit_mode == 1 || !daemon_modified_cur) &&
+            (webui_fg || last_stock_chg_chk == 0 || (now - last_stock_chg_chk >= 30))) {
+            last_stock_chg_chk = now;
+            if (snapshot_stock_charge_cur(&hw)) {
+                write_hw_caps_env(&hw);
+                stock_chg_raised = 1;
+            }
+        }
         if (!mode_once && !is_valid_home_launcher(hw.home_launcher) &&
             (last_home_retry_ts == 0 || (now - last_home_retry_ts >= 15))) {
             char tmp_home[MAX_PKG_LEN] = {0}, tmp_ime[MAX_PKG_LEN] = {0};
@@ -12215,7 +12273,7 @@ int main(int argc, char **argv) {
             last_tel_write = now;
         }
         if (mode_once || first_pass || force_rl || cfg_changed || gamelist_changed || health_recorded || chg_recorded ||
-            game_transition || saver_transition || usb_switched ||
+            game_transition || saver_transition || usb_switched || stock_chg_raised ||
             (webui_fg && (!prev_webui_fg || (now - last_state_write >= 5))) ||
             (screen_on && (now - last_state_write >= 30))) {
             write_state_json(&hw, &cpu_live, &cfg, &batt, &cs, &ht, &gs, &bs, auto_sleep_active, charge_state,

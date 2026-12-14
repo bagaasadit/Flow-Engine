@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.5.8
+- **Dynamic Charge Current High-Water Mark & Preset Visibility (`src/flow_engined.c`, `bin/flow_ctl.sh`, `webroot/app.js`):**
+  - Replaced the sticky `O_CREAT | O_EXCL` `stock_charge_max_ua` snapshot with a dynamic high-water mark (`compute_stock_charge_hwm_ua` in `flow_engined.c` and matching shell tracking in `flow_ctl.sh`) bounded within `[500 mA, 20000 mA]` so thermally or step-charge throttled initial readings automatically rise when hardware cools down, never drop downward.
+  - Stopped clamping `qcom_restrict` (`restrict_cur`) target currents to the cached thermal-throttled `stock_charge_max_ua` (preserving `[500, 12000]` mA hardware voter bounds while keeping `sysfs_fcc` safety clamping), exposed `cur_limit_mode` in capabilities JSON, and kept all `4.5A / 3.0A / 1.5A` presets visible in WebUI (`webroot/app.js`).
+- **Sysfs Write Unlock & Honest Kernel Tuning UI Feedback (`bin/flow_ctl.sh`, `webroot/app.js`, `webroot/i18n.js`):**
+  - Added `write_sysfs_unlock()` (`chmod 644` before write + retry and post-write governor readback verification) to `write_kernel_target()` so `0444`-locked `cpufreq`/GPU nodes can be updated reliably instead of failing immediately.
+  - Added `read_kernel_target_live()` and distinct error reporting (`kernel_write_denied` vs `invalid_kernel_value` with live readback value) in `cmd_set_kernel`, and updated WebUI kernel `<select>` controls to revert to the live/previous option with clear localized error toasts (`EN`/`ID`) whenever a write fails.
+
 ## v2.5.7
 - **Config Import Autostart Ownership Guard (`bin/flow_ctl.sh`):**
   - Tightened `cmd_import_config` `autostart_blocked` (`pkg|component`) validation so components must strictly follow `<pkg>/<component>` syntax and match the validated package name on the left of `|` before running `pm disable`, preventing crafted backup files from targeting protected system packages.

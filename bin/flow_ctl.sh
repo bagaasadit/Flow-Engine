@@ -589,39 +589,52 @@ read_signed_ma_sh() {
     ' "$BATT_UEVENT" 2>/dev/null
 }
 
+_sanitize_stock_ua() {
+    _su="${1:-0}"
+    case "$_su" in
+        ''|*[!0-9]*) printf '0\n'; return ;;
+    esac
+    if [ "$_su" -ge 500000 ] 2>/dev/null && [ "$_su" -le 20000000 ] 2>/dev/null; then
+        printf '%s\n' "$_su"
+    else
+        printf '0\n'
+    fi
+}
+
 snapshot_stock_charge_cur() {
-    if [ ! -f "$STOCK_CHG_CUR" ] && [ "$CUR_LIMIT_SUPPORTED" = "1" ]; then
-        _sv=0
-        if [ "${CUR_LIMIT_MODE:-}" = "qcom_restrict" ]; then
-            _sv="${STOCK_CHARGE_MAX_UA:-0}"
-            for _scp in /sys/class/power_supply/battery/constant_charge_current_max /sys/class/power_supply/main/constant_charge_current_max; do
-                [ "${_sv:-0}" -ge 500000 ] 2>/dev/null && break
-                _sv="$(read_num "$_scp" 0)"
-            done
-        elif [ -n "$CUR_MAX_PATH" ] && [ -r "$CUR_MAX_PATH" ]; then
-            _sv="$(read_num "$CUR_MAX_PATH" 0)"
-        fi
-        case "$_sv" in
-            ''|*[!0-9]*) _sv=0 ;;
-        esac
-        if [ "${_sv:-0}" -ge 500000 ] 2>/dev/null; then
-            printf '%s\n' "$_sv" > "$STOCK_CHG_CUR" 2>/dev/null
-            chmod 644 "$STOCK_CHG_CUR" 2>/dev/null || true
+    [ "$CUR_LIMIT_SUPPORTED" = "1" ] || return 0
+    _cur="$(_sanitize_stock_ua "$(read_num "$STOCK_CHG_CUR" 0)")"
+    _best="$(_sanitize_stock_ua "${STOCK_CHARGE_MAX_UA:-0}")"
+    [ "$_cur" -gt "$_best" ] 2>/dev/null && _best="$_cur"
+    if [ "${CUR_LIMIT_MODE:-}" = "qcom_restrict" ]; then
+        for _scp in /sys/class/power_supply/battery/constant_charge_current_max /sys/class/power_supply/main/constant_charge_current_max; do
+            [ -r "$_scp" ] || continue
+            _sv="$(_sanitize_stock_ua "$(read_num "$_scp" 0)")"
+            [ "$_sv" -gt "$_best" ] 2>/dev/null && _best="$_sv"
+        done
+    elif [ -n "$CUR_MAX_PATH" ] && [ -r "$CUR_MAX_PATH" ]; then
+        _sv="$(_sanitize_stock_ua "$(read_num "$CUR_MAX_PATH" 0)")"
+        [ "$_sv" -gt "$_best" ] 2>/dev/null && _best="$_sv"
+    fi
+    if [ "$_best" -ge 500000 ] 2>/dev/null; then
+        STOCK_CHARGE_MAX_UA="$_best"
+        if [ ! -f "$STOCK_CHG_CUR" ] || [ "$_best" -gt "$_cur" ] 2>/dev/null; then
+            _stmp="$STOCK_CHG_CUR.tmp.$$"
+            if printf '%s\n' "$_best" > "$_stmp" 2>/dev/null; then
+                chmod 644 "$_stmp" 2>/dev/null || true
+                mv -f "$_stmp" "$STOCK_CHG_CUR" 2>/dev/null || rm -f "$_stmp" 2>/dev/null
+            fi
         fi
     fi
 }
 
 get_stock_charge_cur() {
-    _sv="$(read_num "$STOCK_CHG_CUR" 0)"
-    case "$_sv" in
-        ''|*[!0-9]*) _sv=0 ;;
-    esac
-    if [ "${_sv:-0}" -ge 500000 ] 2>/dev/null; then
-        echo "$_sv"
-    elif [ "${STOCK_CHARGE_MAX_UA:-0}" -ge 500000 ] 2>/dev/null; then
-        echo "$STOCK_CHARGE_MAX_UA"
+    _g_file="$(_sanitize_stock_ua "$(read_num "$STOCK_CHG_CUR" 0)")"
+    _g_env="$(_sanitize_stock_ua "${STOCK_CHARGE_MAX_UA:-0}")"
+    if [ "$_g_file" -ge "$_g_env" ] 2>/dev/null; then
+        echo "$_g_file"
     else
-        echo "0"
+        echo "$_g_env"
     fi
 }
 
@@ -819,18 +832,30 @@ apply_rom_key() {
             fi
             ;;
         charge_current_limit_ma)
-            snapshot_stock_charge_cur
+            if [ "${CUR_LIMIT_MODE:-}" = "qcom_restrict" ] || [ "$v" = "0" ] || [ ! -f "$STOCK_CHG_CUR" ]; then
+                snapshot_stock_charge_cur
+            fi
             if [ "$v" = "0" ]; then
                 restore_stock_charge_cur
             elif [ "$CUR_LIMIT_SUPPORTED" = "1" ] && [ -n "$CUR_MAX_PATH" ] && is_sysfs_writable "$CUR_MAX_PATH"; then
-                _stock_ua="$(get_stock_charge_cur)"
-                _target_ua=$((v * 1000))
-                if [ "${_stock_ua:-0}" -ge 500000 ] 2>/dev/null && [ "$_target_ua" -gt "$_stock_ua" ] 2>/dev/null; then
-                    _target_ua="$_stock_ua"
-                fi
-                echo "$_target_ua" > "$CUR_MAX_PATH" 2>/dev/null
-                if [ "${CUR_LIMIT_MODE:-}" = "qcom_restrict" ] && [ -n "$CUR_EN_PATH" ] && is_sysfs_writable "$CUR_EN_PATH"; then
-                    echo 1 > "$CUR_EN_PATH" 2>/dev/null
+                _target_ma="$v"
+                case "$_target_ma" in
+                    ''|*[!0-9]*) _target_ma=0 ;;
+                esac
+                if [ "$_target_ma" -gt 0 ] 2>/dev/null; then
+                    [ "$_target_ma" -lt 500 ] && _target_ma=500
+                    [ "$_target_ma" -gt 12000 ] && _target_ma=12000
+                    _target_ua=$((_target_ma * 1000))
+                    if [ "${CUR_LIMIT_MODE:-}" != "qcom_restrict" ]; then
+                        _stock_ua="$(get_stock_charge_cur)"
+                        if [ "${_stock_ua:-0}" -ge 500000 ] 2>/dev/null && [ "$_target_ua" -gt "$_stock_ua" ] 2>/dev/null; then
+                            _target_ua="$_stock_ua"
+                        fi
+                    fi
+                    echo "$_target_ua" > "$CUR_MAX_PATH" 2>/dev/null
+                    if [ "${CUR_LIMIT_MODE:-}" = "qcom_restrict" ] && [ -n "$CUR_EN_PATH" ] && is_sysfs_writable "$CUR_EN_PATH"; then
+                        echo 1 > "$CUR_EN_PATH" 2>/dev/null
+                    fi
                 fi
             fi
             ;;
@@ -882,6 +907,21 @@ write_kcal_values() {
     return 0
 }
 
+write_sysfs_unlock() {
+    _ws_path="$1"
+    _ws_val="$2"
+    [ -n "$_ws_path" ] && [ -e "$_ws_path" ] || return 2
+    if ! is_sysfs_writable "$_ws_path"; then
+        chmod 644 "$_ws_path" 2>/dev/null || true
+    fi
+    if printf '%s\n' "$_ws_val" > "$_ws_path" 2>/dev/null; then
+        return 0
+    fi
+    chmod 644 "$_ws_path" 2>/dev/null || true
+    printf '%s\n' "$_ws_val" > "$_ws_path" 2>/dev/null || return 2
+    return 0
+}
+
 write_kernel_target() {
     target="$1"
     val="$2"
@@ -889,39 +929,43 @@ write_kernel_target() {
         cpu_little_gov)
             [ -n "$CPU_LITTLE_DIR" ] && [ -r "$CPU_LITTLE_DIR/scaling_available_governors" ] || return 1
             has_word_in_file "$val" "$CPU_LITTLE_DIR/scaling_available_governors" || return 1
-            echo "$val" > "$CPU_LITTLE_DIR/scaling_governor" 2>/dev/null
+            write_sysfs_unlock "$CPU_LITTLE_DIR/scaling_governor" "$val" || return 2
+            [ "$(read_str "$CPU_LITTLE_DIR/scaling_governor")" = "$val" ] || return 2
+            return 0
             ;;
         cpu_little_min)
             [ -n "$CPU_LITTLE_DIR" ] && [ -r "$CPU_LITTLE_DIR/scaling_available_frequencies" ] || return 1
             has_word_in_file "$val" "$CPU_LITTLE_DIR/scaling_available_frequencies" || return 1
-            echo "$val" > "$CPU_LITTLE_DIR/scaling_min_freq" 2>/dev/null
+            write_sysfs_unlock "$CPU_LITTLE_DIR/scaling_min_freq" "$val" || return 2
             ;;
         cpu_little_max)
             [ -n "$CPU_LITTLE_DIR" ] && [ -r "$CPU_LITTLE_DIR/scaling_available_frequencies" ] || return 1
             has_word_in_file "$val" "$CPU_LITTLE_DIR/scaling_available_frequencies" || return 1
-            echo "$val" > "$CPU_LITTLE_DIR/scaling_max_freq" 2>/dev/null
+            write_sysfs_unlock "$CPU_LITTLE_DIR/scaling_max_freq" "$val" || return 2
             ;;
         cpu_big_gov)
             [ -n "$CPU_BIG_DIR" ] && [ -r "$CPU_BIG_DIR/scaling_available_governors" ] || return 1
             has_word_in_file "$val" "$CPU_BIG_DIR/scaling_available_governors" || return 1
-            echo "$val" > "$CPU_BIG_DIR/scaling_governor" 2>/dev/null
+            write_sysfs_unlock "$CPU_BIG_DIR/scaling_governor" "$val" || return 2
+            [ "$(read_str "$CPU_BIG_DIR/scaling_governor")" = "$val" ] || return 2
+            return 0
             ;;
         cpu_big_min)
             [ -n "$CPU_BIG_DIR" ] && [ -r "$CPU_BIG_DIR/scaling_available_frequencies" ] || return 1
             has_word_in_file "$val" "$CPU_BIG_DIR/scaling_available_frequencies" || return 1
-            echo "$val" > "$CPU_BIG_DIR/scaling_min_freq" 2>/dev/null
+            write_sysfs_unlock "$CPU_BIG_DIR/scaling_min_freq" "$val" || return 2
             ;;
         cpu_big_max)
             [ -n "$CPU_BIG_DIR" ] && [ -r "$CPU_BIG_DIR/scaling_available_frequencies" ] || return 1
             has_word_in_file "$val" "$CPU_BIG_DIR/scaling_available_frequencies" || return 1
-            echo "$val" > "$CPU_BIG_DIR/scaling_max_freq" 2>/dev/null
+            write_sysfs_unlock "$CPU_BIG_DIR/scaling_max_freq" "$val" || return 2
             ;;
         gpu_gov)
             [ "$GPU_AVAILABLE" = "1" ] && [ -n "$GPU_AVAIL_GOVS_PATH" ] && [ -r "$GPU_AVAIL_GOVS_PATH" ] && [ -n "$GPU_GOV_PATH" ] || return 1
             has_word_in_file "$val" "$GPU_AVAIL_GOVS_PATH" || return 1
-            echo "$val" > "$GPU_GOV_PATH" 2>/dev/null
-            _g_rc=$?
-            if [ "$_g_rc" -eq 0 ] && [ "$HAS_KGSL_KNOBS" = "1" ]; then
+            write_sysfs_unlock "$GPU_GOV_PATH" "$val" || return 2
+            [ "$(read_str "$GPU_GOV_PATH")" = "$val" ] || return 2
+            if [ "$HAS_KGSL_KNOBS" = "1" ]; then
                 if [ "$val" = "performance" ]; then
                     echo 1 > "$KGSL_DIR/force_bus_on" 2>/dev/null || true
                     echo 1 > "$KGSL_DIR/force_clk_on" 2>/dev/null || true
@@ -930,26 +974,26 @@ write_kernel_target() {
                     echo 0 > "$KGSL_DIR/force_clk_on" 2>/dev/null || true
                 fi
             fi
-            return "$_g_rc"
+            return 0
             ;;
         gpu_min)
             [ "$GPU_AVAILABLE" = "1" ] && [ -n "$GPU_AVAIL_FREQS_PATH" ] && [ -r "$GPU_AVAIL_FREQS_PATH" ] && [ -n "$GPU_MIN_PATH" ] || return 1
             has_word_in_file "$val" "$GPU_AVAIL_FREQS_PATH" || return 1
-            echo "$val" > "$GPU_MIN_PATH" 2>/dev/null
+            write_sysfs_unlock "$GPU_MIN_PATH" "$val" || return 2
             ;;
         gpu_max)
             [ "$GPU_AVAILABLE" = "1" ] && [ -n "$GPU_AVAIL_FREQS_PATH" ] && [ -r "$GPU_AVAIL_FREQS_PATH" ] && [ -n "$GPU_MAX_PATH" ] || return 1
             has_word_in_file "$val" "$GPU_AVAIL_FREQS_PATH" || return 1
-            echo "$val" > "$GPU_MAX_PATH" 2>/dev/null
+            write_sysfs_unlock "$GPU_MAX_PATH" "$val" || return 2
             ;;
         io_sched)
             [ -n "$IO_SCHED_PATH" ] && [ -r "$IO_SCHED_PATH" ] || return 1
             has_word_in_file "$val" "$IO_SCHED_PATH" || return 1
-            echo "$val" > "$IO_SCHED_PATH" 2>/dev/null
+            write_sysfs_unlock "$IO_SCHED_PATH" "$val" || return 2
             ;;
         tcp_cc)
             has_word_in_file "$val" /proc/sys/net/ipv4/tcp_available_congestion_control || return 1
-            echo "$val" > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null
+            write_sysfs_unlock /proc/sys/net/ipv4/tcp_congestion_control "$val" || return 2
             ;;
         *)
             return 1
@@ -1219,7 +1263,7 @@ cmd_status() {
     cat <<EOF
 {
   "ok": true,
-  "version": "v2.5.7",
+  "version": "v2.5.8",
   "daemon_pid": $dpid,
   "device": "$(json_esc "$DEVICE_NAME")",
   "sdk_int": ${SDK_INT:-0},
@@ -1248,6 +1292,7 @@ cmd_status() {
     "bypass_supported": $cap_bypass,
     "bypass_method": "$(json_esc "$CHG_SW_LABEL")",
     "cur_limit_supported": $cap_curlim,
+    "cur_limit_mode": "$(json_esc "${CUR_LIMIT_MODE:-none}")",
     "stock_charge_max_ma": $_stock_ma,
     "kcal_available": $kcal_avail,
     "rro_available": $cap_rro,
@@ -1823,9 +1868,33 @@ cmd_set_conf() {
     printf '%s\n' "{\"ok\":true,\"key\":\"$(json_esc "$key")\",\"value\":\"$(json_esc "$val")\",\"pending_reboot\":$pending}"
 }
 
+read_kernel_target_live() {
+    case "$1" in
+        cpu_little_gov) [ -n "$CPU_LITTLE_DIR" ] && [ -r "$CPU_LITTLE_DIR/scaling_governor" ] && read_str "$CPU_LITTLE_DIR/scaling_governor" ;;
+        cpu_little_min) [ -n "$CPU_LITTLE_DIR" ] && [ -r "$CPU_LITTLE_DIR/scaling_min_freq" ] && read_num "$CPU_LITTLE_DIR/scaling_min_freq" ;;
+        cpu_little_max) [ -n "$CPU_LITTLE_DIR" ] && [ -r "$CPU_LITTLE_DIR/scaling_max_freq" ] && read_num "$CPU_LITTLE_DIR/scaling_max_freq" ;;
+        cpu_big_gov)    [ -n "$CPU_BIG_DIR" ] && [ -r "$CPU_BIG_DIR/scaling_governor" ] && read_str "$CPU_BIG_DIR/scaling_governor" ;;
+        cpu_big_min)    [ -n "$CPU_BIG_DIR" ] && [ -r "$CPU_BIG_DIR/scaling_min_freq" ] && read_num "$CPU_BIG_DIR/scaling_min_freq" ;;
+        cpu_big_max)    [ -n "$CPU_BIG_DIR" ] && [ -r "$CPU_BIG_DIR/scaling_max_freq" ] && read_num "$CPU_BIG_DIR/scaling_max_freq" ;;
+        gpu_gov)        [ -n "$GPU_GOV_PATH" ] && [ -r "$GPU_GOV_PATH" ] && read_str "$GPU_GOV_PATH" ;;
+        gpu_min)        [ -n "$GPU_MIN_PATH" ] && [ -r "$GPU_MIN_PATH" ] && read_num "$GPU_MIN_PATH" ;;
+        gpu_max)        [ -n "$GPU_MAX_PATH" ] && [ -r "$GPU_MAX_PATH" ] && read_num "$GPU_MAX_PATH" ;;
+        io_sched)       [ -n "$IO_SCHED_PATH" ] && [ -r "$IO_SCHED_PATH" ] && read_str "$IO_SCHED_PATH" | sed -nE 's/.*\[([^]]+)\].*/\1/p' ;;
+        tcp_cc)         [ -r /proc/sys/net/ipv4/tcp_congestion_control ] && read_str /proc/sys/net/ipv4/tcp_congestion_control ;;
+    esac
+}
+
 cmd_set_kernel() {
     _sk_t="$1"; _sk_v="$2"
-    write_kernel_target "$_sk_t" "$_sk_v" || { printf '%s\n' '{"ok":false,"err":"invalid_kernel_value"}'; return 1; }
+    write_kernel_target "$_sk_t" "$_sk_v"
+    _sk_rc=$?
+    if [ "$_sk_rc" -ne 0 ]; then
+        _sk_err="invalid_kernel_value"
+        [ "$_sk_rc" -eq 2 ] && _sk_err="kernel_write_denied"
+        _sk_live="$(read_kernel_target_live "$_sk_t" 2>/dev/null | tr -d '\r\n')"
+        printf '%s\n' "{\"ok\":false,\"err\":\"$_sk_err\",\"target\":\"$(json_esc "$_sk_t")\",\"live\":\"$(json_esc "$_sk_live")\"}"
+        return 1
+    fi
     if [ "$(get_conf kernel_profile flow_default)" != "custom" ] && [ -r "$STOCK_TUNING" ]; then
         while IFS='=' read -r _stk _stv; do
             [ -n "$_stk" ] && [ -n "$_stv" ] || continue
@@ -3861,7 +3930,7 @@ cmd_export_config() {
     cat <<EOF > "$out.tmp"
 {
   "flow_engine_backup": true,
-  "version": "v2.5.7",
+  "version": "v2.5.8",
   "exported_at": $now_ts,
   "config": $cfg_json,
   "gamelist": $glist_json,
