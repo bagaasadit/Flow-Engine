@@ -5,7 +5,10 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.graphics.Color;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -674,6 +677,28 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
             return false;
+        }
+
+        @JavascriptInterface
+        public boolean pinHibernateShortcut() {
+            if (Build.VERSION.SDK_INT < 26) return false;
+            try {
+                ShortcutManager sm = getSystemService(ShortcutManager.class);
+                if (sm == null || !sm.isRequestPinShortcutSupported()) {
+                    return false;
+                }
+                Intent scIntent = new Intent("com.flow.monitor.ui.ACTION_HIBERNATE_NOW");
+                scIntent.setClass(getApplicationContext(), HibernateShortcutActivity.class);
+                ShortcutInfo info = new ShortcutInfo.Builder(getApplicationContext(), "hibernate_now")
+                        .setShortLabel(getString(R.string.sc_hib_short))
+                        .setLongLabel(getString(R.string.sc_hib_long))
+                        .setIcon(Icon.createWithResource(getApplicationContext(), R.mipmap.ic_shortcut_hibernate))
+                        .setIntent(scIntent)
+                        .build();
+                return sm.requestPinShortcut(info, null);
+            } catch (Exception ignored) {
+                return false;
+            }
         }
     }
 }

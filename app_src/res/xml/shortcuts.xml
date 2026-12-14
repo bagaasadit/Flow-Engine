@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="hibernate_now"
+        android:enabled="true"
+        android:icon="@mipmap/ic_shortcut_hibernate"
+        android:shortcutShortLabel="@string/sc_hib_short"
+        android:shortcutLongLabel="@string/sc_hib_long">
+        <intent
+            android:action="com.flow.monitor.ui.ACTION_HIBERNATE_NOW"
+            android:targetPackage="com.flow.monitor.ui"
+            android:targetClass="com.flow.monitor.ui.HibernateShortcutActivity" />
+    </shortcut>
+</shortcuts>

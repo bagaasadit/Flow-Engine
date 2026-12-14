@@ -2647,19 +2647,6 @@ input[type="range"]:disabled {
   background: var(--surf-2);
   border: 1px solid var(--border);
 }
-.cpu-mini-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surf-2);
-  color: var(--text);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-.cpu-mini-btn svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .cpu-cores-grid {
   position: relative;
   z-index: 2;

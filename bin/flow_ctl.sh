@@ -1219,7 +1219,7 @@ cmd_status() {
     cat <<EOF
 {
   "ok": true,
-  "version": "v2.5.5",
+  "version": "v2.5.6",
   "daemon_pid": $dpid,
   "device": "$(json_esc "$DEVICE_NAME")",
   "sdk_int": ${SDK_INT:-0},
@@ -3861,7 +3861,7 @@ cmd_export_config() {
     cat <<EOF > "$out.tmp"
 {
   "flow_engine_backup": true,
-  "version": "v2.5.5",
+  "version": "v2.5.6",
   "exported_at": $now_ts,
   "config": $cfg_json,
   "gamelist": $glist_json,

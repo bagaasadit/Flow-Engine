@@ -100,7 +100,6 @@
   let mgReqSeq = 0;
   let prevHealthSamples = -1;
   let curTheme = "dark";
-  let cpuPaused = false;
   let cpuWaveSamples = new Array(24).fill(0);
   let fwListCollapsed = false;
   let acListCollapsed = false;
@@ -903,17 +902,6 @@
     setText("sub-game", perf.game_active ? t("bento.gb_boosting", { app: nicePkgLabel(perf.game_pkg) }) : (gbOn ? t("bento.gb_ready", { prof: gbShort }) : t("bento.gb_off")));
   }
 
-  function syncCpuPauseBtn() {
-    const btn = $("btn-cpu-pause");
-    const ico = $("cpu-pause-ico");
-    if (btn) btn.title = t(cpuPaused ? "ov.cpu_resume" : "ov.cpu_pause");
-    if (ico) {
-      ico.innerHTML = cpuPaused
-        ? '<polygon points="6 4 20 12 6 20 6 4"/>'
-        : '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
-    }
-  }
-
   function buildCpuWavePath(coords) {
     if (!coords.length) return "";
     let d = `M${coords[0][0].toFixed(1)},${coords[0][1].toFixed(1)}`;
@@ -931,13 +919,13 @@
     const firstEmpty = cpuWaveSamples.every((v) => v === 0);
     if (firstEmpty && loadPct > 0) {
       cpuWaveSamples = new Array(24).fill(loadPct);
-    } else if (!cpuPaused) {
+    } else {
       cpuWaveSamples.shift();
       cpuWaveSamples.push(loadPct);
     }
 
     const lastVal = cpuWaveSamples[cpuWaveSamples.length - 1];
-    setText("ov-cpu-pct", cpuPaused ? `${lastVal}% • ${t("ov.cpu_paused")}` : `${lastVal}%`);
+    setText("ov-cpu-pct", `${lastVal}%`);
     const dev = lastStateData?.capabilities?.device || "";
     const topo = p.cpu_topo || "6+2";
     setText("ov-cpu-topo", dev ? `${dev} • ${topo}` : topo);
@@ -979,7 +967,6 @@
           `<span class="core-freq">${mhz > 0 ? `${mhz} MHz` : "OFF"}</span></div>`;
       }).join("");
     }
-    syncCpuPauseBtn();
   }
 
   function renderLive(live) {
@@ -1073,7 +1060,8 @@
     const heroEta = $("hero-soc-eta");
     const telEta = $("tel-eta-pill");
     if (etaSec > 0) {
-      const eTxt = etaTgt > 0 ? t("eta.to_pct", { dur: fmtDur(etaSec), pct: etaTgt }) : t("eta.left", { dur: fmtDur(etaSec) });
+      const durStr = etaSec >= 60 ? fmtDurShort(etaSec) : `<1${t("unit.m")}`;
+      const eTxt = etaTgt > 0 ? t("eta.to_pct", { dur: durStr, pct: etaTgt }) : t("eta.left", { dur: durStr });
       if (heroEta) { heroEta.textContent = eTxt; heroEta.classList.remove("hidden"); }
       if (telEta) { telEta.textContent = eTxt; telEta.classList.remove("hidden"); }
     } else {
@@ -1386,14 +1374,14 @@
       }
     }
 
-    setText("hero-ver-badge", d.version || "v2.5.5");
+    setText("hero-ver-badge", d.version || "v2.5.6");
     setText("hero-kver", d.kernel_version || "--");
 
     // About & Settings Sheet info
     setText("ab-device", d.device || "--");
     setText("ab-android", `SDK ${d.sdk_int || "--"}`);
     setText("ab-kernel", d.kernel_version || "--");
-    setText("ab-ver", d.version || "v2.5.5");
+    setText("ab-ver", d.version || "v2.5.6");
 
     // Capabilities UI visibility
     const bypassOk = caps.bypass_supported !== false;
@@ -5000,6 +4988,18 @@
         res.textContent = r?.err || t("toast.hib_failed");
       }
     });
+    const hibPinBtn = $("btn-hib-pin");
+    if (hibPinBtn && HAS_NATIVE && typeof window.FlowNative.pinHibernateShortcut === "function") {
+      hibPinBtn.classList.remove("hidden");
+      hibPinBtn.addEventListener("click", () => {
+        try {
+          const ok = !!window.FlowNative.pinHibernateShortcut();
+          showToast(t(ok ? "hib.toast_pin_req" : "hib.toast_pin_unsup"));
+        } catch (e) {
+          showToast(t("hib.toast_pin_unsup"));
+        }
+      });
+    }
     $("gb-search")?.addEventListener("input", debounce(renderGames, 90));
     $("hib-search")?.addEventListener("input", debounce(renderHibApps, 90));
     $("doze-search")?.addEventListener("input", debounce(renderDozeApps, 90));
@@ -5080,12 +5080,6 @@
       });
     });
 
-    $("btn-cpu-pause")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      cpuPaused = !cpuPaused;
-      syncCpuPauseBtn();
-      if (lastLiveData?.perf) renderOverviewCpu(lastLiveData.perf);
-    });
     $("ov-cpu-jump")?.addEventListener("click", () => navigateTo("page-perf", "perf-kernel"));
 
     syncGuardCollapseButtons();
@@ -5168,7 +5162,7 @@
     });
     $("btn-copy-diag")?.addEventListener("click", async () => {
       const payload = JSON.stringify({
-        version: lastStateData?.version || "v2.5.2",
+        version: lastStateData?.version || "v2.5.6",
         device: lastStateData?.device,
         sdk: lastStateData?.sdk_int,
         kernel: lastStateData?.kernel_version,

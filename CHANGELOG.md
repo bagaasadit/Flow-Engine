@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.5.6
+- **Stable Hardware-Grounded Discharging & Charging ETA (`flow_engined.c`, `webroot/app.js`):**
+  - Replaced the jittery 4-second `0.8/0.2` current EMA with a `dt`-invariant slow EMA (`τ = 90s` discharging, `τ = 25s` charging), 5-minute recent discharge window averaging (`tel_window_avg_ma`), and primary weighting (`65%`) from active cycle coulomb-counter drain (`sot_uah / sot_meas_sec`).
+  - Quantized output (`5m` steps `>= 2h`, `1m` steps `< 2h`), slew-limited abrupt shifts, held Discharging ETA cadence at `30s` (`15s` Charging) with instant refresh on plug/unplug or target/SoC changes, and formatted WebUI ETA without ticking seconds (`fmtDurShort`).
+- **Practical 1-Tap Hibernator (`HibernateNowTileService`, `HibernateShortcutActivity`, `MainActivity`, `webroot/`):**
+  - Added a dedicated **`Hibernate Now`** Quick Settings action tile (`HibernateNowTileService`) that triggers `/api/hib/now` directly from Quick Settings with Toast/subtitle feedback while preserving the existing `Hibernator` tile as the screen-off auto-hibernate toggle.
+  - Added a headless **`Hibernate Now`** App Shortcut (`shortcuts.xml`, launcher long-press draggable shortcut) plus an inline **`Add 1-Tap Home Shortcut`** (`pinHibernateShortcut`) button inside `System → Flow Hibernator` that runs hibernation silently in the background with zero window flash.
+- **Full-Bleed Android Adaptive Icons (`app_src/res/`):**
+  - Replaced legacy square `@drawable/ic_launcher` with native `<adaptive-icon>` definitions (`mipmap-anydpi-v26/ic_launcher.xml` & `ic_shortcut_hibernate.xml`) featuring `#0A0A0A` full-bleed background, crisp `172×172` safe-zoned `432×432` foreground `F•` logo, and `<monochrome>` support for Android 13–17 Themed Icons.
+- **Overview CPU Card Cleanup (`webroot/`):**
+  - Removed the confusing Overview `CPU Load` Play/Pause button and unused `ov.cpu_pause`/`ov.cpu_resume`/`ov.cpu_paused` strings so live CPU monitoring runs continuously.
+
 ## v2.5.5
 - **Zero-Regression & Pure-Kernel Parity Cleanup (`customize.sh`, `post-fs-data.sh`, `service.sh`, `flow_ctl.sh`, `flow_engined.c`):**
   - Removed the `miatoll` `powerhint.json` overlay that capped GPU `scaling_max_freq` (`750 → 430 MHz`) and forced `1500 ms` `LAUNCH` boost, preserving stock ROM/kernel PowerHAL behavior.

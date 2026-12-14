@@ -32,7 +32,7 @@
 #define CLOCK_BOOTTIME_ALARM 9
 #endif
 
-#define FLOW_ENGINE_VERSION "v2.5.5"
+#define FLOW_ENGINE_VERSION "v2.5.6"
 #define APP_LABELS_PATH "/data/adb/flow_engine/run/app_labels.json"
 #define APP_ICONS_DIR "/data/adb/flow_engine/run/icons"
 #define THUMBS_DIR "/data/adb/flow_engine/run/thumbs"
@@ -3873,12 +3873,22 @@ typedef struct {
     long long session_start_ts;
     long long session_end_ts;
     double ema_ma;
+    long long last_ema_ts;
 } TelStream;
+
+typedef struct {
+    long long last_update_ts;
+    int last_usb;
+    int last_soc;
+    int last_target;
+    long displayed_sec;
+} EtaSmoother;
 
 typedef struct {
     TelStream chg;
     TelStream dis;
     int prev_usb;
+    EtaSmoother eta;
 } TelemetryStore;
 
 static TelemetryStore g_tel;
@@ -3892,6 +3902,10 @@ static void tel_push(TelPoint *buf, int cap, int *head, int *count, TelPoint pt)
 static void tel_load(TelemetryStore *ts, const BatteryInfo *b) {
     memset(ts, 0, sizeof(*ts));
     ts->prev_usb = b->usb_online;
+    ts->eta.last_usb = b->usb_online;
+    ts->eta.last_soc = b->capacity;
+    ts->eta.last_target = -1;
+    ts->eta.displayed_sec = -1;
     FILE *f = fopen(TELEMETRY_CSV_PATH, "r");
     if (!f) return;
     char line[128];
@@ -3947,6 +3961,11 @@ static void tel_record(TelemetryStore *ts, const BatteryInfo *b, long long now) 
         s->session_start_ts = now;
         s->last_coarse_ts = 0;
         s->ema_ma = 0.0;
+        s->last_ema_ts = 0;
+        memset(&ts->eta, 0, sizeof(ts->eta));
+        ts->eta.last_usb = b->usb_online;
+        ts->eta.last_target = -1;
+        ts->eta.displayed_sec = -1;
         ts->prev_usb = b->usb_online;
     }
     if (s->session_start_ts == 0) s->session_start_ts = now;
@@ -3966,12 +3985,20 @@ static void tel_record(TelemetryStore *ts, const BatteryInfo *b, long long now) 
     }
     int dt = (int)(b->temp_c * 10.0 + 0.5);
 
-    if (ma > 30) {
-        s->ema_ma = (s->ema_ma <= 0.0) ? (double)ma : (s->ema_ma * 0.8 + ma * 0.2);
+    double dt_s = (s->last_ema_ts > 0 && now > s->last_ema_ts)
+                      ? (double)(now - s->last_ema_ts)
+                      : 1.0;
+    if (dt_s < 1.0) dt_s = 1.0;
+    if (dt_s > 30.0) dt_s = 30.0;
+    double tau = b->usb_online ? 25.0 : 90.0;
+    double alpha = 1.0 - exp(-dt_s / tau);
+    if (ma > 20) {
+        s->ema_ma = (s->ema_ma <= 0.0) ? (double)ma : (s->ema_ma * (1.0 - alpha) + (double)ma * alpha);
     } else if (s->ema_ma > 0.0) {
-        s->ema_ma *= 0.7;
-        if (s->ema_ma < 25.0) s->ema_ma = 0.0;
+        s->ema_ma *= (1.0 - 0.5 * alpha);
+        if (s->ema_ma < 20.0) s->ema_ma = 0.0;
     }
+    s->last_ema_ts = now;
 
     TelPoint pt = { now, ma, cw, dt };
     tel_push(s->fine, TEL_FINE_CAP, &s->fine_head, &s->fine_count, pt);
@@ -3982,13 +4009,60 @@ static void tel_record(TelemetryStore *ts, const BatteryInfo *b, long long now) 
     s->session_end_ts = now;
 }
 
-static void compute_eta(const TelemetryStore *ts,
+static long quantize_eta_sec(long sec, int coarse_steps) {
+    if (sec <= 0) return -1;
+    if (sec < 60L) sec = 60L;
+    if (sec > 48L * 3600L) sec = 48L * 3600L;
+    long step = (coarse_steps && sec >= 7200L) ? 300L : 60L;
+    long q = ((sec + step / 2L) / step) * step;
+    if (q < 60L) q = 60L;
+    return q;
+}
+
+static double tel_window_avg_ma(const TelStream *s, long long now, long long window_sec, int min_samples) {
+    if (!s || now <= 0 || window_sec <= 0) return 0.0;
+    double sum = 0.0;
+    int cnt = 0;
+    if (s->fine_count > 0) {
+        int start = (s->fine_head - s->fine_count + TEL_FINE_CAP) % TEL_FINE_CAP;
+        for (int i = 0; i < s->fine_count; i++) {
+            const TelPoint *p = &s->fine[(start + i) % TEL_FINE_CAP];
+            if (p->ts <= now && (now - p->ts) <= window_sec && p->ma > 20) {
+                int cma = p->ma;
+                if (cma < 30) cma = 30;
+                if (cma > 2500) cma = 2500;
+                sum += (double)cma;
+                cnt++;
+            }
+        }
+    }
+    if (cnt >= min_samples) return sum / (double)cnt;
+    sum = 0.0;
+    cnt = 0;
+    if (s->coarse_count > 0) {
+        int start = (s->coarse_head - s->coarse_count + TEL_COARSE_CAP) % TEL_COARSE_CAP;
+        for (int i = 0; i < s->coarse_count; i++) {
+            const TelPoint *p = &s->coarse[(start + i) % TEL_COARSE_CAP];
+            if (p->ts <= now && (now - p->ts) <= window_sec * 2LL && p->ma > 20) {
+                int cma = p->ma;
+                if (cma < 30) cma = 30;
+                if (cma > 2500) cma = 2500;
+                sum += (double)cma;
+                cnt++;
+            }
+        }
+    }
+    return (cnt >= 3) ? (sum / (double)cnt) : 0.0;
+}
+
+static void compute_eta(TelemetryStore *ts,
                         const FlowConfig *cfg,
                         const BatteryInfo *b,
                         const HealthTracker *ht,
                         const CycleState *cs,
                         const char *charge_state,
                         int full_once,
+                        long long now,
                         long *out_eta_sec,
                         int *out_eta_target) {
     *out_eta_sec = -1;
@@ -3999,33 +4073,96 @@ static void compute_eta(const TelemetryStore *ts,
     double cur_mah = (b->charge_counter_uah > 0)
                          ? (b->charge_counter_uah / 1000.0)
                          : (full_mah * b->capacity / 100.0);
+    long raw_sec = -1;
+    int target_soc = -1;
+    long hold_sec = 30L;
+    int coarse_quant = 1;
+    double prev_weight = 0.65;
+
     if (b->usb_online) {
+        hold_sec = 15L;
+        coarse_quant = 0;
+        prev_weight = 0.50;
         if (strcmp(charge_state, "charging") == 0) {
             double rate = ts->chg.ema_ma;
             if (rate <= 50.0 && b->signed_ma > 50) rate = (double)b->signed_ma;
             if (rate > 50.0) {
-                int target_soc = (cfg->charge_limit_enabled && !full_once) ? cfg->charge_limit_stop : 100;
-                if (b->capacity < target_soc) {
-                    double target_mah = full_mah * target_soc / 100.0;
+                int tgt = (cfg->charge_limit_enabled && !full_once) ? cfg->charge_limit_stop : 100;
+                if (b->capacity < tgt) {
+                    double target_mah = full_mah * tgt / 100.0;
                     double rem_mah = target_mah - cur_mah;
-                    if (rem_mah <= 0.0) rem_mah = full_mah * (target_soc - b->capacity) / 100.0;
+                    if (rem_mah <= 0.0) rem_mah = full_mah * (tgt - b->capacity) / 100.0;
                     if (rem_mah > 0.0) {
-                        double factor = (target_soc > 85) ? 1.15 : 1.02;
-                        *out_eta_sec = (long)((rem_mah / rate) * 3600.0 * factor);
-                        *out_eta_target = target_soc;
+                        double factor = (tgt > 85) ? 1.15 : 1.02;
+                        raw_sec = (long)((rem_mah / rate) * 3600.0 * factor);
+                        target_soc = tgt;
                     }
                 }
             }
         }
     } else {
-        double rate = ts->dis.ema_ma;
-        if (rate <= 40.0 && cs->sot_samples > 5) rate = (double)(cs->sot_ma_sum / cs->sot_samples);
-        if (rate <= 40.0 && b->signed_ma < -20) rate = (double)(-b->signed_ma);
+        target_soc = 0;
+        double cycle_sot_ma = 0.0;
+        if (cs->sot_meas_sec >= 120.0 && cs->sot_uah > 2000.0) {
+            cycle_sot_ma = (cs->sot_uah / 1000.0) / (cs->sot_meas_sec / 3600.0);
+        } else if (cs->sot_samples >= 30 && cs->sot_ma_sum > 0) {
+            cycle_sot_ma = (double)cs->sot_ma_sum / (double)cs->sot_samples;
+        }
+        if (cycle_sot_ma > 0.0) {
+            if (cycle_sot_ma < 60.0) cycle_sot_ma = 60.0;
+            if (cycle_sot_ma > 2500.0) cycle_sot_ma = 2500.0;
+        }
+
+        double recent_ma = tel_window_avg_ma(&ts->dis, now, 300, 15);
+        double rate = 0.0;
+        if (cycle_sot_ma > 0.0 && recent_ma > 0.0) {
+            rate = 0.65 * cycle_sot_ma + 0.35 * recent_ma;
+        } else if (cycle_sot_ma > 0.0) {
+            rate = cycle_sot_ma;
+        } else if (recent_ma > 0.0) {
+            rate = recent_ma;
+        } else if (ts->dis.ema_ma > 40.0) {
+            rate = ts->dis.ema_ma;
+        } else if (b->signed_ma < -20) {
+            rate = (double)(-b->signed_ma);
+        }
+
         if (rate > 20.0 && cur_mah > 0.0) {
-            *out_eta_sec = (long)((cur_mah / rate) * 3600.0);
-            *out_eta_target = 0;
+            raw_sec = (long)((cur_mah / rate) * 3600.0);
         }
     }
+
+    if (raw_sec <= 0 || target_soc < 0) {
+        ts->eta.displayed_sec = -1;
+        ts->eta.last_usb = b->usb_online;
+        ts->eta.last_soc = b->capacity;
+        ts->eta.last_target = -1;
+        return;
+    }
+
+    long q_raw = quantize_eta_sec(raw_sec, coarse_quant);
+    int mode_changed = (b->usb_online != ts->eta.last_usb) || (target_soc != ts->eta.last_target);
+    int soc_changed = (b->capacity != ts->eta.last_soc);
+    int need_refresh = mode_changed || soc_changed || (ts->eta.displayed_sec <= 0) ||
+                       (ts->eta.last_update_ts <= 0) || (now < ts->eta.last_update_ts) ||
+                       ((now - ts->eta.last_update_ts) >= hold_sec);
+
+    if (need_refresh) {
+        if (!mode_changed && ts->eta.displayed_sec > 0) {
+            double blended = (double)ts->eta.displayed_sec * prev_weight +
+                             (double)q_raw * (1.0 - prev_weight);
+            ts->eta.displayed_sec = quantize_eta_sec((long)(blended + 0.5), coarse_quant);
+        } else {
+            ts->eta.displayed_sec = q_raw;
+        }
+        ts->eta.last_update_ts = now;
+        ts->eta.last_usb = b->usb_online;
+        ts->eta.last_soc = b->capacity;
+        ts->eta.last_target = target_soc;
+    }
+
+    *out_eta_sec = ts->eta.displayed_sec;
+    *out_eta_target = target_soc;
 }
 
 static void emit_tel_points(FILE *f, const TelPoint *buf, int cap, int head, int count) {
@@ -12037,7 +12174,7 @@ int main(int argc, char **argv) {
         }
         long eta_sec = -1;
         int eta_target = -1;
-        compute_eta(&g_tel, &cfg, &batt, &ht, &cs, charge_state, full_once, &eta_sec, &eta_target);
+        compute_eta(&g_tel, &cfg, &batt, &ht, &cs, charge_state, full_once, (long long)now, &eta_sec, &eta_target);
 
         if (mode_once || first_pass || webui_fg || (now - last_mem_read >= 5)) {
             read_mem_storage(&mem_total_mb, &mem_avail_mb, &swap_total_mb, &swap_free_mb,

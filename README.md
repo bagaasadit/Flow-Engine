@@ -1,26 +1,26 @@
 # Flow Engine — Universal Root Performance, Power, Storage & Guard Ecosystem
 
-All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for **Magisk**, **KernelSU**, **BakaSU**, and **APatch** — natively synced with **[Flow X](https://github.com/bagaasadit/Flow-X)** on `miatoll`, while automatically discovering hardware interfaces on other Android devices.
+All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for **Magisk**, **KernelSU**, **BakaSU**, and **APatch** — natively synced with **[Flow 2.0 Aphelion](https://github.com/bagaasadit/Flow-Kernel)** on `miatoll`, while automatically discovering hardware interfaces on other Android devices.
 
 ---
 
 ## Download & OTA Support
 
-* **Latest Release (`v2.5.5`):** [`Flow-Engine-v2.5.5.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.5/Flow-Engine-v2.5.5.zip) (`684,145 bytes`)
-  * **SHA-256:** `8553609adf6a849e86b6f0b3572d942fd91ad31ecd1f8cbaf72d611d26c82527`
+* **Latest Release (`v2.5.6`):** [`Flow-Engine-v2.5.6.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.6/Flow-Engine-v2.5.6.zip) (`692,311 bytes`)
+  * **SHA-256:** `a987878a7835b2a7a02d80797f8d2fee5a27226bfd8ce886d41445d0400ce5c7`
 * **OTA Auto-Update:** Built into `module.prop` via `update.json` for direct updates inside Magisk / KernelSU / BakaSU / APatch.
 
 ---
 
-## Core Architecture & Features (`v2.5.5`)
+## Core Architecture & Features (`v2.5.6`)
 
-1. **Zero-Root Companion App & 5 Quick Settings Tiles**
-   * Automatically installs `com.flow.monitor.ui` without touching `/system` partitions.
+1. **Zero-Root Companion App, Adaptive Icons & 6 Quick Settings Tiles**
+   * Automatically installs `com.flow.monitor.ui` with full-bleed Android Adaptive Icons (plus Android 13–17 `<monochrome>` Themed Icons) without touching `/system` partitions.
    * Requests **only `INTERNET` and `POST_NOTIFICATIONS`** (Android 13+ notification alerts with split customizable channels) to talk over `127.0.0.1` loopback IPC authenticated with a per-boot 256-bit token — zero storage permissions required.
    * Also accessible directly inside KernelSU / BakaSU / Magisk WebUI.
-   * Quick Settings Tiles: **Bypass Charging**, **Battery Saver**, **AOSP Physics**, **Hibernator**, and **Game Booster**.
+   * Quick Settings Tiles: **Bypass Charging**, **Battery Saver**, **AOSP Physics**, **Hibernator**, **Hibernate Now** (1-tap action tile), and **Game Booster**, plus a headless 1-tap **`Hibernate Now`** App Shortcut / Homescreen pin.
 2. **Power & 1 Hz Live Battery Intelligence**
-   * Live current (`mA`), power (`W`), temperature (`CPU` / `Battery` / `Skin`), and ETA graphs with automatic **Charging / Discharging auto-switch** on USB plug and unplug.
+   * Live current (`mA`), power (`W`), temperature (`CPU` / `Battery` / `Skin`), and hardware-grounded steady ETA (coulomb-counter + slow EMA) graphs with automatic **Charging / Discharging auto-switch** on USB plug and unplug.
    * Adaptive Hardware Bypass Charging (auto-activates during games if enabled), configurable Charge Limit (`stop` / `resume`), Thermal Cooldown limit, Custom Charging Speed (`mA`), Android 17 Battery Saver policy (`Daily` Adaptive / `Extreme`), `CLOCK_BOOTTIME_ALARM`-backed Deep Sleep Doze / Scheduled Auto-Sleep / Hibernator timers, and persistent Cycle (`>= 10%` unplug reset) / Charge / Health history logs.
 3. **Storage & File Explorer (`Browse` / `Analyze` / `Clean`)**
    * Donut gauge summary with **Local** (Internal Storage, removable SD Card auto-detection, Downloads, Apps, Recycle Bin with inline ON/OFF toggle) and **Library** (Images, Audio, Videos, Documents, New Files, APKs, Archives) views.
@@ -39,7 +39,7 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ## Installation & Uninstallation
 
-1. Download [`Flow-Engine-v2.5.5.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.5/Flow-Engine-v2.5.5.zip).
+1. Download [`Flow-Engine-v2.5.6.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.6/Flow-Engine-v2.5.6.zip).
 2. Flash in **Magisk**, **KernelSU**, **BakaSU**, or **APatch** and **Reboot** once.
 3. Open the **Flow Engine** app from your launcher (or via your root manager WebUI).
 4. **Clean Uninstall:** Removing the module cleanly restores charging nodes, resets F2FS `gc_urgent` and Game Booster thermal/network state, unmounts `/system/etc/hosts`, deletes `flow_fw` `iptables`/`ip6tables` chains, resets ROM settings/overlays, and removes the Companion App on reboot.

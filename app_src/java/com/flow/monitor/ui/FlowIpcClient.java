@@ -350,7 +350,7 @@ public final class FlowIpcClient {
                 if (cls.endsWith("BypassTileService")) return "power:pwr-charge";
                 if (cls.endsWith("SaverTileService")) return "power:pwr-live";
                 if (cls.endsWith("PhysicsTileService")) return "system:sys-tweaks";
-                if (cls.endsWith("HibernatorTileService")) return "system:sys-hib";
+                if (cls.endsWith("HibernatorTileService") || cls.endsWith("HibernateNowTileService")) return "system:sys-hib";
                 if (cls.endsWith("GameBoosterTileService")) return "perf:perf-gb";
             }
         } catch (Exception ignored) {
