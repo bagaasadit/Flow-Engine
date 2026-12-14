@@ -6,8 +6,8 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ## Download & OTA Support
 
-* **Latest Release (`v2.5.6`):** [`Flow-Engine-v2.5.6.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.6/Flow-Engine-v2.5.6.zip) (`692,311 bytes`)
-  * **SHA-256:** `a987878a7835b2a7a02d80797f8d2fee5a27226bfd8ce886d41445d0400ce5c7`
+* **Latest Release (`v2.5.7`):** [`Flow-Engine-v2.5.7.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.7/Flow-Engine-v2.5.7.zip) (`692,305 bytes`)
+  * **SHA-256:** `576f3883951b0213a8b9d7c163fa8b2f3f4dbdd1c1b4a71d5246f07eaf046e57`
 * **OTA Auto-Update:** Built into `module.prop` via `update.json` for direct updates inside Magisk / KernelSU / BakaSU / APatch.
 
 ---
@@ -25,7 +25,7 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ---
 
-## Core Architecture & Features (`v2.5.6`)
+## Core Architecture & Features (`v2.5.7`)
 
 1. **Zero-Root Companion App, Adaptive Icons & 6 Quick Settings Tiles**
    * Automatically installs `com.flow.monitor.ui` with full-bleed Android Adaptive Icons (plus Android 13–17 `<monochrome>` Themed Icons) without touching `/system` partitions.
@@ -52,7 +52,7 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ## Installation & Uninstallation
 
-1. Download [`Flow-Engine-v2.5.6.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.6/Flow-Engine-v2.5.6.zip).
+1. Download [`Flow-Engine-v2.5.7.zip`](https://github.com/bagaasadit/Flow-Engine/releases/download/v2.5.7/Flow-Engine-v2.5.7.zip).
 2. Flash in **Magisk**, **KernelSU**, **BakaSU**, or **APatch** and **Reboot** once.
 3. Open the **Flow Engine** app from your launcher (or via your root manager WebUI).
 4. **Clean Uninstall:** Removing the module cleanly restores charging nodes, resets F2FS `gc_urgent` and Game Booster thermal/network state, unmounts `/system/etc/hosts`, deletes `flow_fw` `iptables`/`ip6tables` chains, resets ROM settings/overlays, and removes the Companion App on reboot.

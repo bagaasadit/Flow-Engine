@@ -1374,14 +1374,14 @@
       }
     }
 
-    setText("hero-ver-badge", d.version || "v2.5.6");
+    setText("hero-ver-badge", d.version || "v2.5.7");
     setText("hero-kver", d.kernel_version || "--");
 
     // About & Settings Sheet info
     setText("ab-device", d.device || "--");
     setText("ab-android", `SDK ${d.sdk_int || "--"}`);
     setText("ab-kernel", d.kernel_version || "--");
-    setText("ab-ver", d.version || "v2.5.6");
+    setText("ab-ver", d.version || "v2.5.7");
 
     // Capabilities UI visibility
     const bypassOk = caps.bypass_supported !== false;
@@ -5162,7 +5162,7 @@
     });
     $("btn-copy-diag")?.addEventListener("click", async () => {
       const payload = JSON.stringify({
-        version: lastStateData?.version || "v2.5.6",
+        version: lastStateData?.version || "v2.5.7",
         device: lastStateData?.device,
         sdk: lastStateData?.sdk_int,
         kernel: lastStateData?.kernel_version,

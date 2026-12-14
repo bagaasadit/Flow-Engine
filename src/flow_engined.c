@@ -32,7 +32,7 @@
 #define CLOCK_BOOTTIME_ALARM 9
 #endif
 
-#define FLOW_ENGINE_VERSION "v2.5.6"
+#define FLOW_ENGINE_VERSION "v2.5.7"
 #define APP_LABELS_PATH "/data/adb/flow_engine/run/app_labels.json"
 #define APP_ICONS_DIR "/data/adb/flow_engine/run/icons"
 #define THUMBS_DIR "/data/adb/flow_engine/run/thumbs"
@@ -3881,6 +3881,7 @@ typedef struct {
     int last_usb;
     int last_soc;
     int last_target;
+    double smoothed_sec;
     long displayed_sec;
 } EtaSmoother;
 
@@ -3905,6 +3906,7 @@ static void tel_load(TelemetryStore *ts, const BatteryInfo *b) {
     ts->eta.last_usb = b->usb_online;
     ts->eta.last_soc = b->capacity;
     ts->eta.last_target = -1;
+    ts->eta.smoothed_sec = -1.0;
     ts->eta.displayed_sec = -1;
     FILE *f = fopen(TELEMETRY_CSV_PATH, "r");
     if (!f) return;
@@ -3965,6 +3967,7 @@ static void tel_record(TelemetryStore *ts, const BatteryInfo *b, long long now) 
         memset(&ts->eta, 0, sizeof(ts->eta));
         ts->eta.last_usb = b->usb_online;
         ts->eta.last_target = -1;
+        ts->eta.smoothed_sec = -1.0;
         ts->eta.displayed_sec = -1;
         ts->prev_usb = b->usb_online;
     }
@@ -4133,6 +4136,7 @@ static void compute_eta(TelemetryStore *ts,
     }
 
     if (raw_sec <= 0 || target_soc < 0) {
+        ts->eta.smoothed_sec = -1.0;
         ts->eta.displayed_sec = -1;
         ts->eta.last_usb = b->usb_online;
         ts->eta.last_soc = b->capacity;
@@ -4140,7 +4144,10 @@ static void compute_eta(TelemetryStore *ts,
         return;
     }
 
-    long q_raw = quantize_eta_sec(raw_sec, coarse_quant);
+    double clamped_raw = (double)raw_sec;
+    if (clamped_raw < 60.0) clamped_raw = 60.0;
+    if (clamped_raw > 48.0 * 3600.0) clamped_raw = 48.0 * 3600.0;
+
     int mode_changed = (b->usb_online != ts->eta.last_usb) || (target_soc != ts->eta.last_target);
     int soc_changed = (b->capacity != ts->eta.last_soc);
     int need_refresh = mode_changed || soc_changed || (ts->eta.displayed_sec <= 0) ||
@@ -4148,13 +4155,17 @@ static void compute_eta(TelemetryStore *ts,
                        ((now - ts->eta.last_update_ts) >= hold_sec);
 
     if (need_refresh) {
-        if (!mode_changed && ts->eta.displayed_sec > 0) {
-            double blended = (double)ts->eta.displayed_sec * prev_weight +
-                             (double)q_raw * (1.0 - prev_weight);
-            ts->eta.displayed_sec = quantize_eta_sec((long)(blended + 0.5), coarse_quant);
+        if (!mode_changed && ts->eta.smoothed_sec > 0.0) {
+            double target_s = ts->eta.smoothed_sec * prev_weight + clamped_raw * (1.0 - prev_weight);
+            double max_delta = b->usb_online ? 180.0 : (ts->eta.smoothed_sec >= 7200.0 ? 600.0 : 180.0);
+            double delta = target_s - ts->eta.smoothed_sec;
+            if (delta > max_delta) target_s = ts->eta.smoothed_sec + max_delta;
+            if (delta < -max_delta) target_s = ts->eta.smoothed_sec - max_delta;
+            ts->eta.smoothed_sec = target_s;
         } else {
-            ts->eta.displayed_sec = q_raw;
+            ts->eta.smoothed_sec = clamped_raw;
         }
+        ts->eta.displayed_sec = quantize_eta_sec((long)(ts->eta.smoothed_sec + 0.5), coarse_quant);
         ts->eta.last_update_ts = now;
         ts->eta.last_usb = b->usb_online;
         ts->eta.last_soc = b->capacity;

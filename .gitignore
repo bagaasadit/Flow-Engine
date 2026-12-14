@@ -15,3 +15,4 @@ app/FlowEngine.apk
 .tmp_*/
 __pycache__/
 *.pyc
+NOTES.md

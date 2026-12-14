@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.5.7
+- **Config Import Autostart Ownership Guard (`bin/flow_ctl.sh`):**
+  - Tightened `cmd_import_config` `autostart_blocked` (`pkg|component`) validation so components must strictly follow `<pkg>/<component>` syntax and match the validated package name on the left of `|` before running `pm disable`, preventing crafted backup files from targeting protected system packages.
+- **Deadband-Free ETA Smoothing & Explicit Slew Clamp (`src/flow_engined.c`):**
+  - Stored unquantized `smoothed_sec` inside `EtaSmoother` and applied step quantization (`5m` `>= 2h`, `1m` `< 2h`) strictly on output, eliminating quantization deadbands (`2m -> 1m` charging stalls and `>= 2h` 5-min rounding traps) while enforcing explicit per-step slew limits (`180s` charging / `< 2h`, `600s` discharging `>= 2h`).
+
 ## v2.5.6
 - **Stable Hardware-Grounded Discharging & Charging ETA (`flow_engined.c`, `webroot/app.js`):**
   - Replaced the jittery 4-second `0.8/0.2` current EMA with a `dt`-invariant slow EMA (`τ = 90s` discharging, `τ = 25s` charging), 5-minute recent discharge window averaging (`tel_window_avg_ma`), and primary weighting (`65%`) from active cycle coulomb-counter drain (`sot_uah / sot_meas_sec`).

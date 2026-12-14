@@ -1,4 +1,4 @@
-# Flow Engine v2.5.5 — Zero-Regression / Zero-Trace Runtime Properties Policy
+# Flow Engine v2.5.7 — Zero-Regression / Zero-Trace Runtime Properties Policy
 # Stock ROM / kernel powerhint.json, ro.lmk.*, dalvik.vm.usap_pool_enabled,
 # cpu.shares, and cgroup memory.low are preserved untouched, and no permanent
 # persist.* properties are written to /data/property/persistent_properties.

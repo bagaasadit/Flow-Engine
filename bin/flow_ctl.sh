@@ -1219,7 +1219,7 @@ cmd_status() {
     cat <<EOF
 {
   "ok": true,
-  "version": "v2.5.6",
+  "version": "v2.5.7",
   "daemon_pid": $dpid,
   "device": "$(json_esc "$DEVICE_NAME")",
   "sdk_int": ${SDK_INT:-0},
@@ -3861,7 +3861,7 @@ cmd_export_config() {
     cat <<EOF > "$out.tmp"
 {
   "flow_engine_backup": true,
-  "version": "v2.5.6",
+  "version": "v2.5.7",
   "exported_at": $now_ts,
   "config": $cfg_json,
   "gamelist": $glist_json,
@@ -4084,10 +4084,11 @@ cmd_import_config() {
                     ;;
                 A:*)
                     a="${line#A:}"
-                    if [ "$has_autob" = "1" ] && printf '%s' "$a" | grep -qE '^[a-zA-Z0-9._]+\|[a-zA-Z0-9._/$]+$'; then
-                        _ap="${a%%|*}"
-                        _ac="${a#*|}"
-                        if ! is_debloat_protected "$_ap"; then
+                    if [ "$has_autob" = "1" ] && printf '%s' "$a" | grep -qE '^[a-zA-Z0-9._]+\|[a-zA-Z0-9._]+/[a-zA-Z0-9._$]+$'; then
+                        _ap="${a%%'|'*}"
+                        _ac="${a#*'|'}"
+                        _ac_pkg="${_ac%%/*}"
+                        if [ "$_ac_pkg" = "$_ap" ] && ! is_debloat_protected "$_ap"; then
                             echo "$a" >> "$AUTOSTART_LIST.tmp.$$"
                             pm disable "$_ac" </dev/null >/dev/null 2>&1 || true
                         fi
