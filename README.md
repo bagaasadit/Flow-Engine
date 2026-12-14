@@ -12,6 +12,21 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ---
 
+## Why Install Flow Engine? (Features at a Glance)
+
+Replace 6+ bloated root apps with a **single lightweight native C daemon** (`~3 MB` RAM, `< 0.5%` idle CPU), a **zero-root Companion App**, and **6 Quick Settings tiles** — with automatic hardware discovery on any `arm64-v8a` Android 11–17 device:
+
+| Pillar | What You Actually Get |
+|---|---|
+| **Battery & Charging Protection** | Hardware Bypass Charging (auto-enabled in games), Charge Limit (`stop` / `resume`), Thermal Cooldown limit, Custom Charging Speed (`mA`), 1 Hz live `mA / W / °C` & steady hardware-grounded ETA graphs, plus Cycle & Battery Health tracking |
+| **Deep Sleep & 1-Tap Hibernator** | `CLOCK_BOOTTIME_ALARM`-backed Aggressive Deep Doze, Scheduled Auto-Sleep, Android 17 Battery Saver (`Daily` / `Extreme`), dedicated 1-tap **`Hibernate Now`** Quick Settings tile + headless Homescreen Shortcut |
+| **Storage Explorer & 5-Engine Smart Cleaner** | Multi-volume Explorer (Internal + SD Card), real photo/APK thumbnails, Recycle Bin, Disk & App Analyzer, plus native AppCleaner, CorpseFinder, SystemCleaner, safe byte-exact Deduplicator, and Unused Apps cleaner |
+| **System Guard (`OFF` by Default)** | 1-Tap System Adblock (`/system/etc/hosts` + StevenBlack + whitelist), Per-App Wi-Fi & Cellular Firewall (`iptables`, zero VPN slot used), and App Control (`BOOT_COMPLETED` blocker, `AppOps`, safe Debloater) |
+| **Gaming, Performance & Display** | Game Booster (per-app profiles, render downscale, low-latency gaming network, failsafe Thermal Unlock), live CPU & Memory Inspector, F2FS Smart GC, KCAL presets, Animation Scale slider (`0.00x–1.50x`), and AOSP Scroll/Touch RRO overlays |
+| **Privacy-First & Zero-Trace** | Adaptive + Themed Icons, `Dark / Light / Auto`, `EN / ID`, Root Manager WebUI; requests **only `INTERNET` & `POST_NOTIFICATIONS`** via `127.0.0.1` loopback IPC, zero storage permission, leaves kernel defaults untouched unless Custom, clean zero-trace uninstall |
+
+---
+
 ## Core Architecture & Features (`v2.5.6`)
 
 1. **Zero-Root Companion App, Adaptive Icons & 6 Quick Settings Tiles**
