@@ -14,8 +14,6 @@ All-in-one systemless root companion module (`arm64-v8a`, Android 11–17) for *
 
 ## Features at a Glance
 
-Replace 6+ bloated root apps with a **single lightweight native C daemon** (`~3 MB` RAM, `< 0.5%` idle CPU), a **zero-root Companion App**, and **6 Quick Settings tiles** — with automatic hardware discovery on any `arm64-v8a` Android 11–17 device:
-
 | Pillar | What You Actually Get |
 |---|---|
 | **Battery & Charging Protection** | Hardware Bypass Charging (auto-enabled in games), Charge Limit (`stop` / `resume`), Thermal Cooldown limit, Custom Charging Speed (`mA`), 1 Hz live `mA / W / °C` & steady hardware-grounded ETA graphs, plus Cycle & Battery Health tracking |
