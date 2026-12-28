@@ -1,4 +1,4 @@
-package com.flow.monitor.ui;
+package com.flow.app;
 
 import android.content.Context;
 import android.os.Handler;
@@ -47,7 +47,7 @@ public class HibernateNowTileService extends TileService {
                 } catch (Exception ignored) {
                 }
                 tile.setState(Tile.STATE_INACTIVE);
-                BaseFlowTileService.setTileSubtitleSafe(tile, "Service Offline");
+                BaseFlowTileService.setTileSubtitleSafe(tile, "Offline");
                 tile.updateTile();
             }
         });
@@ -84,7 +84,7 @@ public class HibernateNowTileService extends TileService {
                 @Override
                 public void run() {
                     String subtitle = "Failed";
-                    String toastMsg = "Hibernator unavailable";
+                    String toastMsg = "Service offline";
                     try {
                         String raw = FlowIpcClient.request(appCtx, "POST", "/api/hib/now", "{\"mode\":\"auto\"}");
                         JSONObject obj = new JSONObject(raw);
@@ -92,14 +92,14 @@ public class HibernateNowTileService extends TileService {
                             int hib = obj.optInt("hibernated", 0);
                             int total = obj.optInt("total_listed", 0);
                             if (total <= 0) {
-                                subtitle = "Empty list";
-                                toastMsg = "No apps in Hibernator list";
+                                subtitle = "No apps";
+                                toastMsg = "No apps selected";
                             } else if (hib > 0) {
-                                subtitle = "Slept " + hib + " app" + (hib == 1 ? "" : "s");
-                                toastMsg = "Hibernated " + hib + " app(s)";
+                                subtitle = "Stopped " + hib + (hib == 1 ? " app" : " apps");
+                                toastMsg = "Hibernated " + hib + (hib == 1 ? " app" : " apps");
                             } else {
                                 subtitle = "All idle";
-                                toastMsg = "All listed apps idle";
+                                toastMsg = "All selected apps are idle";
                             }
                         }
                     } catch (Exception ignored) {

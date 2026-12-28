@@ -1,4 +1,4 @@
-package com.flow.monitor.ui;
+package com.flow.app;
 
 import android.service.quicksettings.Tile;
 import org.json.JSONObject;
@@ -18,9 +18,9 @@ public class GameBoosterTileService extends BaseFlowTileService {
         String lbl = "competitive".equals(lvl) ? "Pro"
                 : ("lite".equals(lvl) ? "Lite" : "Balanced+");
         if (active) {
-            setTileSubtitleSafe(tile, "Boosting • " + lbl);
+            setTileSubtitleSafe(tile, "Active • " + lbl);
         } else if (en) {
-            setTileSubtitleSafe(tile, "Armed • " + lbl);
+            setTileSubtitleSafe(tile, "Ready • " + lbl);
         } else {
             setTileSubtitleSafe(tile, "Off");
         }

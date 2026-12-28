@@ -18,10 +18,51 @@
   const LEGACY_DATA = "/data/adb/flow_engine/data";
   const CACHE_KEY_INIT = "fe_init_cache_v2";
   const CACHE_KEY_THEME = "fe_theme_v2";
+  const APP_VERSION_STR = "v2.5.9";
+  const APP_VERSION_CODE = 259;
+  const UPDATE_JSON_URL = "https://raw.githubusercontent.com/bagaasadit/Flow-Engine/main/update.json";
+  const UPDATE_CHANGELOG_FALLBACK_URL = "https://raw.githubusercontent.com/bagaasadit/Flow-Engine/main/CHANGELOG.md";
+  const UPDATE_RELEASES_URL = "https://github.com/bagaasadit/Flow-Engine/releases";
+  const UPDATE_CACHE_KEY = "fe_upd_cache_v1";
+  const UPDATE_DISMISS_KEY = "fe_upd_dismissed_vc_v1";
+  const UPDATE_AUTO_KEY = "fe_upd_auto_v1";
+  const UPDATE_CACHE_TTL_MS = 12 * 3600 * 1000;
+  const UPDATE_FETCH_TIMEOUT_MS = 4500;
   const THEME_COLORS = {
-    dark: { grid: "rgba(255,255,255,0.08)", ok: "#34D399", accent: "#F59E0B", warn: "#F87171", txt: "#A1A1AA" },
-    light: { grid: "rgba(9,9,11,0.08)", ok: "#059669", accent: "#D97706", warn: "#DC2626", txt: "#52525B" },
+    dark: {
+      grid: "rgba(255,255,255,0.075)",
+      axis: "#8E95A2",
+      guide: "rgba(255,255,255,0.34)",
+      ok: "#34D399",
+      warn: "#F59E0B",
+      danger: "#F87171",
+      surf: "#1A1D24",
+      tipBg: "#0F1218",
+      tipBorder: "rgba(255,255,255,0.16)",
+      tipTxt: "#F3F4F6",
+      barDim: 0.24,
+    },
+    light: {
+      grid: "rgba(9,9,11,0.075)",
+      axis: "#6B7280",
+      guide: "rgba(9,9,11,0.30)",
+      ok: "#059669",
+      warn: "#D97706",
+      danger: "#DC2626",
+      surf: "#F8FAFC",
+      tipBg: "#18181B",
+      tipBorder: "rgba(9,9,11,0.12)",
+      tipTxt: "#FFFFFF",
+      barDim: 0.20,
+    },
   };
+  const ADB_DNS_PRESETS = new Set([
+    "dns.adguard-dns.com",
+    "adblock.dns.mullvad.net",
+    "p2.freedns.controld.com",
+  ]);
+  const ADB_FQDN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+  const ADB_TLD_ALPHA_RE = /\.[a-z0-9-]*[a-z][a-z0-9-]*$/;
   const APP_COLLATOR = (typeof Intl !== "undefined" && Intl.Collator)
     ? new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
     : { compare: (a, b) => String(a || "").localeCompare(String(b || "")) };
@@ -39,7 +80,9 @@
   let telModeAutoInit = false;
   let lastUsbOnline = null;
   let telWinSec = 600;
-  let telSeriesVis = { ma: true, w: true, t: true };
+  let telMetric = "w";
+  let telScrubFrac = null;
+  let telChartGeom = null;
   let appsMetaLoaded = false;
   let appMetaPromise = null;
   let allAppsList = [];
@@ -93,6 +136,7 @@
   let guardFwCache = null;
   let guardAdbCache = null;
   let guardAcCache = null;
+  let adbCustomOpen = false;
   let guardFwFilter = "all";
   let guardAcFilter = "user";
   let currentSaApp = null;
@@ -101,6 +145,14 @@
   let prevHealthSamples = -1;
   let curTheme = "dark";
   let cpuWaveSamples = new Array(24).fill(0);
+  let cpuWaveTheme = null;
+  let cpuWaveColors = {
+    top: "rgba(255,255,255,0.18)",
+    bot: "rgba(255,255,255,0.02)",
+    stroke: "rgba(255,255,255,0.46)",
+  };
+  let cpuWaveNodes = null;
+  let cpuCoreNodes = [];
   let fwListCollapsed = false;
   let acListCollapsed = false;
   try {
@@ -110,6 +162,13 @@
   let liveInFlight = false;
   let refreshInFlight = false;
   let uiLangBootSynced = false;
+  let latestUpdateInfo = null;
+  let updateCheckInFlight = false;
+  let updateCheckPromise = null;
+  let updateCheckPendingManual = false;
+  let updateClSeq = 0;
+  const updateChangelogCache = new Map();
+  let lastUpdateCheckMode = null;
 
   const appMeta = new Map();
   const KNOWN_PKG_LABELS = {
@@ -655,7 +714,7 @@
     }
     requestAnimationFrame(() => {
       drawChart();
-      if (lastLiveData?.perf) renderOverviewCpu(lastLiveData.perf);
+      if (lastLiveData?.perf) renderOverviewCpu(lastLiveData.perf, false);
     });
   }
 
@@ -692,11 +751,12 @@
     updateGbDesc();
     if (lastStateData) {
       refreshLocalizedStateLabels(lastStateData);
-      renderIntegrityChecks(lastStateData);
       renderSessionHistory(lastStateData);
     }
     if (lastLiveData) renderLive(lastLiveData);
     else syncOverviewAndToggles();
+    syncTelMetricUi();
+    if (lastTelData) drawChart();
     if (lastBattDetails) renderBatteryDetails(lastBattDetails);
     syncGuardCollapseButtons();
     if (gameStateCache || allAppsList.length) renderGames();
@@ -705,10 +765,15 @@
     if (storBreakCache) renderStorageBreakdown(storBreakCache);
     if (!$("view-storage")?.classList.contains("hidden")) renderCxExplorer();
     if (cleanScanCache) renderCleanTab();
-    if (guardAdbCache) renderAdblockCard();
+    if (guardAdbCache || lastStateData) renderAdblockCard();
     if (guardFwCache) renderFirewallList();
     if (guardAcCache) renderAppCtrlList();
     if (memDataCache && !$("view-memory")?.classList.contains("hidden")) renderMemProcs();
+    renderUpdateBanner();
+    renderUpdateSettingsStatus();
+    if (latestUpdateInfo && !$("update-changelog-modal")?.classList.contains("hidden")) {
+      setText("upd-cl-title", t("upd.changelog_ver", { ver: latestUpdateInfo.version }));
+    }
     if (announce) {
       saveConf("ui_lang", chosen);
       showToast(t("toast.lang_changed"));
@@ -728,7 +793,7 @@
   /* ---- Navigation & Android Back/Intent Hooks ---- */
   function navigateTo(tabId, subId, scrollElId) {
     // Close any modals/fullscreen views first
-    ["settings-modal", "bypass-modal", "app-modal", "fx-modal", "modal-stor-app", "modal-guard-app"].forEach((id) => $(id)?.classList.add("hidden"));
+    ["settings-modal", "bypass-modal", "app-modal", "fx-modal", "modal-stor-app", "modal-guard-app", "update-changelog-modal", "update-action-modal"].forEach((id) => $(id)?.classList.add("hidden"));
     $("view-memory")?.classList.add("hidden");
     $("view-storage")?.classList.add("hidden");
 
@@ -772,7 +837,9 @@
   }
 
   function onTabOrSubActivated(tabId, subId) {
-    if (tabId === "page-power") {
+    if (tabId === "page-home") {
+      if (lastLiveData?.perf) renderOverviewCpu(lastLiveData.perf, false);
+    } else if (tabId === "page-power") {
       if (subId === "pwr-live" || !subId) loadAndRenderTelemetry();
       if (subId === "pwr-drain") loadBatteryDetails();
     } else if (tabId === "page-perf") {
@@ -825,7 +892,7 @@
         return "handled";
       }
     }
-    for (const mid of ["modal-guard-app", "modal-stor-app", "fx-modal", "app-modal", "bypass-modal", "settings-modal"]) {
+    for (const mid of ["update-action-modal", "update-changelog-modal", "modal-guard-app", "modal-stor-app", "fx-modal", "app-modal", "bypass-modal", "settings-modal"]) {
       const m = $(mid);
       if (m && !m.classList.contains("hidden")) {
         if (mid === "fx-modal" && fxOpInFlight) return "handled";
@@ -913,31 +980,84 @@
     return d;
   }
 
-  function renderOverviewCpu(perf) {
+  function ensureCpuWaveSvg(svgEl) {
+    if (cpuWaveNodes && cpuWaveNodes.svg === svgEl) return cpuWaveNodes;
+    const ns = "http://www.w3.org/2000/svg";
+    svgEl.textContent = "";
+    const defs = document.createElementNS(ns, "defs");
+    const grad = document.createElementNS(ns, "linearGradient");
+    grad.setAttribute("id", "ovCpuGrad");
+    grad.setAttribute("x1", "0");
+    grad.setAttribute("y1", "0");
+    grad.setAttribute("x2", "0");
+    grad.setAttribute("y2", "1");
+    const stopTop = document.createElementNS(ns, "stop");
+    stopTop.setAttribute("offset", "0%");
+    const stopBot = document.createElementNS(ns, "stop");
+    stopBot.setAttribute("offset", "100%");
+    grad.appendChild(stopTop);
+    grad.appendChild(stopBot);
+    defs.appendChild(grad);
+    const areaPath = document.createElementNS(ns, "path");
+    areaPath.setAttribute("fill", "url(#ovCpuGrad)");
+    const linePath = document.createElementNS(ns, "path");
+    linePath.setAttribute("fill", "none");
+    linePath.setAttribute("stroke-width", "1.6");
+    linePath.setAttribute("stroke-linecap", "round");
+    linePath.setAttribute("stroke-linejoin", "round");
+    svgEl.appendChild(defs);
+    svgEl.appendChild(areaPath);
+    svgEl.appendChild(linePath);
+    cpuWaveNodes = { svg: svgEl, stopTop, stopBot, areaPath, linePath };
+    cpuWaveTheme = null;
+    return cpuWaveNodes;
+  }
+
+  function renderOverviewCpu(perf, pushSample = true) {
     const p = perf || {};
-    const loadPct = Math.max(0, Math.min(100, Number(p.cpu_load_pct ?? 0)));
-    const firstEmpty = cpuWaveSamples.every((v) => v === 0);
-    if (firstEmpty && loadPct > 0) {
-      cpuWaveSamples = new Array(24).fill(loadPct);
-    } else {
-      cpuWaveSamples.shift();
-      cpuWaveSamples.push(loadPct);
+    if (pushSample) {
+      const loadPct = Math.max(0, Math.min(100, Number(p.cpu_load_pct ?? 0)));
+      const firstEmpty = cpuWaveSamples.every((v) => v === 0);
+      if (firstEmpty && loadPct > 0) {
+        cpuWaveSamples = new Array(24).fill(loadPct);
+      } else {
+        cpuWaveSamples.shift();
+        cpuWaveSamples.push(loadPct);
+      }
     }
 
+    if (!$("page-home")?.classList.contains("active")) return;
+
     const lastVal = cpuWaveSamples[cpuWaveSamples.length - 1];
-    setText("ov-cpu-pct", `${lastVal}%`);
+    const pctEl = $("ov-cpu-pct");
+    const pctTxt = `${lastVal}%`;
+    if (pctEl && pctEl.textContent !== pctTxt) pctEl.textContent = pctTxt;
     const dev = lastStateData?.capabilities?.device || "";
     const topo = p.cpu_topo || "6+2";
-    setText("ov-cpu-topo", dev ? `${dev} • ${topo}` : topo);
+    const topoTxt = dev ? `${dev} • ${topo}` : topo;
+    const topoEl = $("ov-cpu-topo");
+    if (topoEl && topoEl.textContent !== topoTxt) topoEl.textContent = topoTxt;
     const ctemp = Number(p.cpu_temp_c || 0);
-    setText("ov-cpu-temp", ctemp > 0 ? `${ctemp.toFixed(1)}°C` : "--°C");
+    const tempTxt = ctemp > 0 ? `${ctemp.toFixed(1)}°C` : "--°C";
+    const tempEl = $("ov-cpu-temp");
+    if (tempEl && tempEl.textContent !== tempTxt) tempEl.textContent = tempTxt;
 
     const svgEl = $("ov-cpu-wave-svg");
     if (svgEl) {
-      const cs = getComputedStyle(document.body);
-      const fillTop = cs.getPropertyValue("--cpu-wave-top").trim() || "rgba(255,255,255,0.18)";
-      const fillBot = cs.getPropertyValue("--cpu-wave-bot").trim() || "rgba(255,255,255,0.02)";
-      const stroke = cs.getPropertyValue("--cpu-wave-stroke").trim() || "rgba(255,255,255,0.46)";
+      const nodes = ensureCpuWaveSvg(svgEl);
+      const eff = getEffectiveTheme();
+      if (cpuWaveTheme !== eff) {
+        cpuWaveTheme = eff;
+        const cs = getComputedStyle(document.body);
+        cpuWaveColors = {
+          top: cs.getPropertyValue("--cpu-wave-top").trim() || "rgba(255,255,255,0.18)",
+          bot: cs.getPropertyValue("--cpu-wave-bot").trim() || "rgba(255,255,255,0.02)",
+          stroke: cs.getPropertyValue("--cpu-wave-stroke").trim() || "rgba(255,255,255,0.46)",
+        };
+        nodes.stopTop.setAttribute("stop-color", cpuWaveColors.top);
+        nodes.stopBot.setAttribute("stop-color", cpuWaveColors.bot);
+        nodes.linePath.setAttribute("stroke", cpuWaveColors.stroke);
+      }
       const W = 360, H = 90;
       const coords = cpuWaveSamples.map((v, i) => [
         (i / (cpuWaveSamples.length - 1)) * W,
@@ -945,28 +1065,62 @@
       ]);
       const pathD = buildCpuWavePath(coords);
       const areaD = `${pathD} L${W},${H} L0,${H} Z`;
-      svgEl.innerHTML =
-        `<defs><linearGradient id="ovCpuGrad" x1="0" y1="0" x2="0" y2="1">` +
-        `<stop offset="0%" stop-color="${fillTop}"/>` +
-        `<stop offset="100%" stop-color="${fillBot}"/>` +
-        `</linearGradient></defs>` +
-        `<path d="${areaD}" fill="url(#ovCpuGrad)"/>` +
-        `<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`;
+      nodes.areaPath.setAttribute("d", areaD);
+      nodes.linePath.setAttribute("d", pathD);
     }
 
     const coresEl = $("ov-cpu-cores");
     if (coresEl && Array.isArray(p.cpu_cores_mhz) && p.cpu_cores_mhz.length) {
+      const n = p.cpu_cores_mhz.length;
+      if (cpuCoreNodes.length !== n) {
+        const frag = document.createDocumentFragment();
+        cpuCoreNodes = [];
+        for (let i = 0; i < n; i++) {
+          const cell = document.createElement("div");
+          cell.className = "core-cell";
+          const idEl = document.createElement("span");
+          idEl.className = "core-id";
+          const freqEl = document.createElement("span");
+          freqEl.className = "core-freq";
+          cell.appendChild(idEl);
+          cell.appendChild(freqEl);
+          frag.appendChild(cell);
+          cpuCoreNodes.push({ cell, idEl, freqEl });
+        }
+        coresEl.textContent = "";
+        coresEl.appendChild(frag);
+      }
       const bigMask = Number(p.cpu_big_mask ?? 0xC0);
-      coresEl.innerHTML = p.cpu_cores_mhz.map((mhzRaw, idx) => {
-        const mhz = Number(mhzRaw || 0);
+      for (let idx = 0; idx < n; idx++) {
+        const mhz = Number(p.cpu_cores_mhz[idx] || 0);
         const isBig = (bigMask & (1 << idx)) !== 0;
         const isHot = mhz >= 2000;
         const lbl = (isBig ? "B" : "C") + idx;
-        return `<div class="core-cell${isBig ? " big" : ""}${isHot ? " hot" : ""}">` +
-          `<span class="core-id">${lbl}</span>` +
-          `<span class="core-freq">${mhz > 0 ? `${mhz} MHz` : "OFF"}</span></div>`;
-      }).join("");
+        const freqTxt = mhz > 0 ? `${mhz} MHz` : "OFF";
+        const node = cpuCoreNodes[idx];
+        node.cell.classList.toggle("big", isBig);
+        node.cell.classList.toggle("hot", isHot);
+        if (node.idEl.textContent !== lbl) node.idEl.textContent = lbl;
+        if (node.freqEl.textContent !== freqTxt) node.freqEl.textContent = freqTxt;
+      }
     }
+  }
+
+  function formatAndroidVer(sdk) {
+    const n = Number(sdk || 0);
+    const map = { 30: "11", 31: "12", 32: "12L", 33: "13", 34: "14", 35: "15", 36: "16", 37: "17" };
+    if (map[n]) return `Android ${map[n]}`;
+    return n > 0 ? `SDK ${n}` : "";
+  }
+
+  function buildHeroIdleDesc() {
+    const st = lastStateData || {};
+    const parts = [];
+    const dev = String(st.device || st.capabilities?.device || "").trim();
+    if (dev) parts.push(dev);
+    const andVer = formatAndroidVer(st.sdk_int);
+    if (andVer) parts.push(andVer);
+    return parts.join(" • ");
   }
 
   function renderLive(live) {
@@ -985,6 +1139,7 @@
       telModeAutoInit = true;
       lastUsbOnline = curUsb;
       telMode = curUsb ? "chg" : "dis";
+      telScrubFrac = null;
       setActiveSeg("tel-mode-seg", "data-telmode", telMode);
       if (lastTelData) {
         lastTelData.usb_online = curUsb;
@@ -996,10 +1151,10 @@
       }
     }
 
+    const daemonDescEl = $("hero-daemon-desc");
     if (live.daemon_pid > 0) {
-      const rateLbl = HAS_NATIVE ? t("hero.live_rate") : `PID ${live.daemon_pid}`;
-      setText("top-subtitle", `flow_engined • ${rateLbl}`);
-      let dMsg = t("hero.daemon_active", { pid: live.daemon_pid });
+      setText("top-subtitle", t("topbar.sub_active"));
+      let dMsg = "";
       if (perf.game_active) {
         dMsg = t("hero.daemon_game", { app: nicePkgLabel(perf.game_pkg) });
       } else if (perf.sleep_active) {
@@ -1007,11 +1162,24 @@
       } else if (perf.saver_active) {
         const sLbl = t(perf.saver_level === "extreme" ? "saver.extreme" : "saver.daily");
         dMsg = t(perf.doze_forced ? "hero.daemon_saver_doze" : "hero.daemon_saver", { lvl: sLbl });
+      } else {
+        dMsg = buildHeroIdleDesc();
       }
-      setText("hero-daemon-desc", dMsg);
+      if (daemonDescEl) {
+        if (dMsg) {
+          daemonDescEl.textContent = dMsg;
+          daemonDescEl.classList.remove("hidden");
+        } else {
+          daemonDescEl.textContent = "";
+          daemonDescEl.classList.add("hidden");
+        }
+      }
     } else {
       setText("top-subtitle", t("topbar.sub_waiting"));
-      setText("hero-daemon-desc", t("hero.daemon_pending"));
+      if (daemonDescEl) {
+        daemonDescEl.textContent = t("hero.daemon_pending");
+        daemonDescEl.classList.remove("hidden");
+      }
     }
 
     const modePill = $("hero-mode-pill");
@@ -1235,43 +1403,7 @@
     syncOverviewAndToggles();
   }
 
-  /* ---- Integrity Checks & Full State Hydration ---- */
-  function renderIntegrityChecks(d) {
-    const grid = $("checks-grid");
-    if (!grid || !d) return;
-    const hc = d.health_checks || {};
-    const caps = d.capabilities || {};
-    const zramGb = hc.zram_bytes ? (Number(hc.zram_bytes) / 1073741824).toFixed(1) : 0;
-    const zramAlg = String(hc.zram_alg || "zRAM").toUpperCase();
-    const upMig = Number(hc.sched_upmigrate ?? -1);
-    const dnMig = Number(hc.sched_downmigrate ?? -1);
-    const checks = d.is_flow_kernel ? [
-      ["flow_engined", Number(d.daemon_pid || 0) > 0, Number(d.daemon_pid || 0) > 0 ? "OK" : "WAIT"],
-      [`${zramGb > 0 ? zramGb + "G " : ""}${zramAlg}`, Number(hc.zram_bytes || 0) >= 2147483648, zramAlg],
-      [t("hc.mglru"), Number(hc.mglru || 0) > 0, Number(hc.mglru || 0) > 0 ? "ON" : "OFF"],
-      [`TCP ${String(hc.tcp_cc || "-").toUpperCase()}`, hc.tcp_cc === "bbr", String(hc.tcp_cc || "--").toUpperCase()],
-      [`IO ${hc.io_sched || "-"}`, !!hc.io_sched, hc.io_sched || "--"],
-      [t("hc.rt_uclamp"), Number(hc.uclamp_rt) > 0, String(hc.uclamp_rt ?? "--")],
-      [`Migrate ${upMig}/${dnMig}`, upMig > dnMig && upMig > 0, `${upMig}/${dnMig}`],
-      [t("hc.bypass_hw"), caps.bypass_supported !== false, caps.bypass_supported !== false ? "OK" : "N/A"],
-    ] : [
-      ["flow_engined", Number(d.daemon_pid || 0) > 0, Number(d.daemon_pid || 0) > 0 ? "OK" : "WAIT"],
-      [`${zramGb > 0 ? zramGb + "G " : ""}${zramAlg}`, Number(hc.zram_bytes || 0) >= 1073741824, zramAlg],
-      [t("hc.mglru"), Number(hc.mglru || 0) > 0, Number(hc.mglru || 0) > 0 ? "ON" : "OFF"],
-      [`IO ${hc.io_sched || "-"}`, !!hc.io_sched, hc.io_sched || "--"],
-      [`TCP ${String(hc.tcp_cc || "-").toUpperCase()}`, !!hc.tcp_cc, String(hc.tcp_cc || "--").toUpperCase()],
-      [t("hc.bypass_hw"), caps.bypass_supported !== false, caps.bypass_supported !== false ? "OK" : "N/A"],
-      [t("hc.cur_lim_hw"), caps.cur_limit_supported !== false, caps.cur_limit_supported !== false ? "OK" : "N/A"],
-      [t("hc.gpu_ok"), caps.gpu_available !== false, caps.gpu_available !== false ? "OK" : "N/A"],
-    ];
-    let okCount = 0;
-    grid.innerHTML = checks.map(([lbl, ok, badge]) => {
-      if (ok) okCount++;
-      return `<div class="hc-item"><span>${escHtml(lbl)}</span><span class="${ok ? "hc-ok" : "hc-warn"}">${escHtml(badge)}</span></div>`;
-    }).join("");
-    setText("checks-summary", `${okCount}/${checks.length}`);
-  }
-
+  /* ---- Full State Hydration ---- */
   function fillSelect(sel, items, selectedVal, fmt) {
     if (!sel) return;
     sel.innerHTML = "";
@@ -1375,14 +1507,13 @@
       }
     }
 
-    setText("hero-ver-badge", d.version || "v2.5.8");
     setText("hero-kver", d.kernel_version || "--");
 
     // About & Settings Sheet info
     setText("ab-device", d.device || "--");
     setText("ab-android", `SDK ${d.sdk_int || "--"}`);
     setText("ab-kernel", d.kernel_version || "--");
-    setText("ab-ver", d.version || "v2.5.8");
+    setText("ab-ver", d.version || APP_VERSION_STR);
 
     // Capabilities UI visibility
     const bypassOk = caps.bypass_supported !== false;
@@ -1391,8 +1522,19 @@
       $("bypass-unsupported-note").textContent = t("bypass.unsupported_note");
       $("bypass-unsupported-note").classList.toggle("hidden", bypassOk);
     }
-    ["chk-bypass", "chk-auto-bypass", "chk-bypass-notify", "chk-bypass-autooff", "btn-test-bypass", "btn-toggle-bypass"].forEach((id) => {
+    $("gb-auto-bypass-unavail")?.classList.toggle("hidden", bypassOk);
+    [
+      "chk-bypass", "chk-auto-bypass", "chk-bypass-notify", "chk-bypass-autooff",
+      "btn-test-bypass", "btn-toggle-bypass",
+      "chk-chg-limit", "rng-lim-stop", "rng-lim-res", "btn-full-once", "chk-chg-lim-notif",
+      "chk-tguard", "rng-tguard",
+    ].forEach((id) => {
       if ($(id)) $(id).disabled = !bypassOk;
+    });
+    ["rng-lim-stop", "rng-lim-res", "rng-tguard"].forEach((rid) => {
+      document.querySelectorAll(`.rng-step-btn[data-rng="${rid}"]`).forEach((b) => {
+        b.disabled = !bypassOk;
+      });
     });
     if ($("tile-bypass")) $("tile-bypass").classList.toggle("disabled", !bypassOk);
     const stockMaxMa = Number(caps.stock_charge_max_ma || 0);
@@ -1441,7 +1583,7 @@
       ["chk-bypass-notify", !!Number(cfg.bypass_notify)],
       ["chk-chg-full-notif", Number(cfg.charge_full_notify ?? 1) !== 0],
       ["chk-chg-lim-notif", Number(cfg.charge_limit_notify ?? 1) !== 0],
-      ["chk-bypass-autooff", !!Number(cfg.bypass_auto_off_unplug)],
+      ["chk-bypass-autooff", Number(cfg.bypass_auto_off_unplug ?? 1) !== 0],
       ["chk-chg-limit", !!Number(cfg.charge_limit_enabled)],
       ["chk-tguard", !!Number(cfg.charge_temp_limit_enabled)],
       ["chk-twarn", !!Number(cfg.temp_warn_enabled)],
@@ -1575,23 +1717,243 @@
       });
     }
 
-    renderIntegrityChecks(d);
     renderSessionHistory(d);
+    renderAdblockCard();
     if (d.live) {
       renderLive({ ...d.live, memory: d.memory || d.live.memory, storage: d.storage || d.live.storage });
     }
   }
 
-  /* ---- Telemetry Graph ---- */
+  /* ---- Telemetry Graph (Idea 3: Rounded Bar + Smooth Temp Line + Touch Scrub) ---- */
+  function fmtTelTime(ts) {
+    const d = new Date(ts * 1000);
+    return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+
+  function fmtTelSec(ts) {
+    const d = new Date(ts * 1000);
+    return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  }
+
+  function niceMaxZero(rawMax, isWatt) {
+    const v = Math.max(isWatt ? 1.0 : 100, rawMax * 1.08);
+    if (isWatt) {
+      const steps = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40];
+      for (let i = 0; i < steps.length; i++) {
+        if (v <= steps[i]) return steps[i];
+      }
+      return Math.ceil(v / 10) * 10;
+    }
+    const steps = [200, 400, 500, 600, 800, 1000, 1200, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 7000];
+    for (let i = 0; i < steps.length; i++) {
+      if (v <= steps[i]) return steps[i];
+    }
+    return Math.ceil(v / 1000) * 1000;
+  }
+
+  function niceTempBounds(vals) {
+    if (!vals.length) return [25, 45];
+    let mn = vals[0], mx = vals[0];
+    for (let i = 1; i < vals.length; i++) {
+      if (vals[i] < mn) mn = vals[i];
+      if (vals[i] > mx) mx = vals[i];
+    }
+    let lo = Math.floor((mn - 1.2) / 2) * 2;
+    let hi = Math.ceil((mx + 1.2) / 2) * 2;
+    if (hi - lo < 6) {
+      lo -= 2;
+      hi += 2;
+    }
+    return [lo, hi];
+  }
+
+  function computeMonotoneTangents(xs, ys) {
+    const n = xs.length;
+    const m = new Array(n).fill(0);
+    if (n < 2) return m;
+    const dx = new Array(n - 1);
+    const dy = new Array(n - 1);
+    const sl = new Array(n - 1);
+    for (let i = 0; i < n - 1; i++) {
+      dx[i] = Math.max(1e-6, xs[i + 1] - xs[i]);
+      dy[i] = ys[i + 1] - ys[i];
+      sl[i] = dy[i] / dx[i];
+    }
+    m[0] = sl[0];
+    m[n - 1] = sl[n - 2];
+    for (let i = 1; i < n - 1; i++) {
+      m[i] = (sl[i - 1] * sl[i] <= 0) ? 0 : (sl[i - 1] + sl[i]) / 2;
+    }
+    for (let i = 0; i < n - 1; i++) {
+      if (Math.abs(sl[i]) < 1e-9) {
+        m[i] = 0;
+        m[i + 1] = 0;
+      } else {
+        const a = m[i] / sl[i];
+        const b = m[i + 1] / sl[i];
+        const h = Math.hypot(a, b);
+        if (h > 3) {
+          const tau = 3 / h;
+          m[i] = tau * a * sl[i];
+          m[i + 1] = tau * b * sl[i];
+        }
+      }
+    }
+    return m;
+  }
+
+  function traceMonotonePath(ctx, coords) {
+    if (!coords.length) return;
+    if (coords.length === 1) {
+      ctx.moveTo(coords[0][0], coords[0][1]);
+      return;
+    }
+    const xs = coords.map((c) => c[0]);
+    const ys = coords.map((c) => c[1]);
+    const tang = computeMonotoneTangents(xs, ys);
+    ctx.moveTo(xs[0], ys[0]);
+    for (let i = 0; i < xs.length - 1; i++) {
+      const h = xs[i + 1] - xs[i];
+      const cp1x = xs[i] + h / 3;
+      const cp1y = ys[i] + (tang[i] * h) / 3;
+      const cp2x = xs[i + 1] - h / 3;
+      const cp2y = ys[i + 1] - (tang[i + 1] * h) / 3;
+      ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, xs[i + 1], ys[i + 1]);
+    }
+  }
+
+  function roundRectTop(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h);
+    if (h <= 0.5) return;
+    ctx.beginPath();
+    ctx.moveTo(x, y + h);
+    ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+    ctx.lineTo(x + w, y + h);
+    ctx.closePath();
+  }
+
+  function drawRoundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function drawTelTooltip(ctx, anchorX, anchorY, line1, line2, plotL, plotR, plotTop, pal) {
+    ctx.font = "700 10px -apple-system, BlinkMacSystemFont, Roboto, sans-serif";
+    const w1 = ctx.measureText(line1).width;
+    ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, Roboto, sans-serif";
+    const w2 = line2 ? ctx.measureText(line2).width : 0;
+    const bw = Math.max(w1, w2) + 16;
+    const bh = line2 ? 32 : 20;
+    let bx = anchorX - bw / 2;
+    if (bx < plotL) bx = plotL;
+    if (bx + bw > plotR) bx = plotR - bw;
+    let by = anchorY - bh - 10;
+    if (by < plotTop) by = plotTop + 2;
+
+    ctx.save();
+    drawRoundRect(ctx, bx, by, bw, bh, 8);
+    ctx.fillStyle = pal.tipBg;
+    ctx.fill();
+    ctx.strokeStyle = pal.tipBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = pal.tipTxt;
+    ctx.font = "700 10px -apple-system, BlinkMacSystemFont, Roboto, sans-serif";
+    ctx.fillText(line1, bx + bw / 2, by + 13);
+    if (line2) {
+      ctx.fillStyle = pal.axis;
+      ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, Roboto, sans-serif";
+      ctx.fillText(line2, bx + bw / 2, by + 25);
+    }
+    ctx.restore();
+  }
+
+  function buildTelBuckets(pts, startTs, endTs, count) {
+    const span = Math.max(1, endTs - startTs);
+    const bw = span / count;
+    const buckets = [];
+    for (let i = 0; i < count; i++) {
+      const b0 = startTs + i * bw;
+      const b1 = b0 + bw;
+      buckets.push({ ts: (b0 + b1) / 2, t0: b0, t1: b1, hasData: false, count: 0, ma: 0, w: 0, t: 0 });
+    }
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      let idx = Math.floor((p.ts - startTs) / bw);
+      if (idx < 0) idx = 0;
+      if (idx >= count) idx = count - 1;
+      const b = buckets[idx];
+      b.hasData = true;
+      b.count++;
+      b.ma += p.ma;
+      b.w += p.w;
+      b.t += p.t;
+    }
+    for (let i = 0; i < count; i++) {
+      const b = buckets[i];
+      if (b.count > 0) {
+        b.ma /= b.count;
+        b.w /= b.count;
+        b.t /= b.count;
+      }
+    }
+    return buckets;
+  }
+
+  function syncTelMetricUi() {
+    const isW = telMetric === "w";
+    setActiveSeg("tel-metric-seg", "data-tmet", telMetric);
+    const dot = $("tel-leg-pri-dot");
+    if (dot) dot.className = "leg-dot " + (isW ? "leg-pwr" : "leg-cur");
+    setText("tel-leg-pri-lbl", t(isW ? "tel.leg_w" : "tel.leg_ma"));
+    if (telScrubFrac === null) updateTelReadout(null);
+  }
+
+  function updateTelReadout(bucket) {
+    const el = $("tel-scrub-readout");
+    if (!el) return;
+    if (!bucket) {
+      el.innerHTML = `<span class="tel-scrub-hint">${escHtml(t("tel.scrub_hint"))}</span>`;
+      return;
+    }
+    const sg = telMode === "dis" ? "-" : "+";
+    const isW = telMetric === "w";
+    const cls = isW ? "r-val-p" : "r-val-i";
+    const priStr = isW ? `${bucket.w.toFixed(2)} W` : `${sg}${Math.round(bucket.ma).toLocaleString()} mA`;
+    const secStr = isW ? `${sg}${Math.round(bucket.ma).toLocaleString()} mA` : `${bucket.w.toFixed(2)} W`;
+    const timeStr = telWinSec <= 60
+      ? `${fmtTelSec(bucket.t0)}–${fmtTelSec(bucket.t1)}`
+      : `${fmtTelTime(bucket.t0)}–${fmtTelTime(bucket.t1)}`;
+    el.innerHTML =
+      `<span><strong>${escHtml(timeStr)}</strong></span>` +
+      `<span><span class="${cls}">${escHtml(priStr)}</span> • ${escHtml(secStr)} • <span class="r-val-t">${bucket.t.toFixed(1)}°C</span></span>`;
+  }
+
   function drawChart() {
     const canvas = $("tel-chart");
     if (!canvas || !canvas.offsetParent || !lastTelData) return;
-    const rect = canvas.parentElement.getBoundingClientRect();
-    if (rect.width < 20 || rect.height < 20) return;
+    if (!$("page-power")?.classList.contains("active") || !$("pwr-live")?.classList.contains("active")) return;
+    const box = canvas.parentElement;
+    const rect = box.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.floor(rect.width - 12);
-    const h = Math.floor(rect.height - 12);
+    const w = Math.max(120, Math.floor(rect.width - 12));
+    const h = Math.max(100, Math.floor(rect.height - 14));
     if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
       canvas.width = w * dpr;
       canvas.height = h * dpr;
@@ -1603,95 +1965,216 @@
     ctx.clearRect(0, 0, w, h);
 
     const stream = lastTelData[telMode] || {};
-    const useFine = telWinSec <= 600 && Array.isArray(stream.fine) && stream.fine.length >= 2;
-    const rawPts = useFine ? stream.fine : (stream.coarse || stream.fine || []);
+    const fine = Array.isArray(stream.fine) ? stream.fine : [];
+    const coarse = Array.isArray(stream.coarse) ? stream.coarse : [];
+    const useFine = telWinSec <= 600 && fine.length >= 2;
+    const rawPts = useFine ? fine : (coarse.length >= 2 ? coarse : fine);
     const isLive = telMode === (lastTelData.usb_online ? "chg" : "dis");
-    const endTs = isLive ? (lastTelData.ts || stream.end_ts || Math.floor(Date.now() / 1000)) : (stream.end_ts || 0);
-    const startTs = endTs - telWinSec;
-    const pts = rawPts.filter((p) => Array.isArray(p) && p[0] >= startTs && p[0] <= endTs);
+    const endTs = isLive
+      ? (Number(lastTelData.ts) || Number(stream.end_ts) || Math.floor(Date.now() / 1000))
+      : (Number(stream.end_ts) || (rawPts.length ? Number(rawPts[rawPts.length - 1][0] || 0) : 0));
+    const bucketCount = telWinSec <= 60 ? 20 : 24;
+    const bw = Math.max(1, telWinSec / bucketCount);
+    const gridEnd = endTs > 0 ? Math.floor(endTs / bw) * bw + bw : 0;
+    const gridStart = Math.max(0, gridEnd - telWinSec);
+    const pts = rawPts
+      .filter((p) => Array.isArray(p) && p.length >= 4 && Number(p[0]) >= gridStart && Number(p[0]) <= endTs)
+      .map((p) => ({
+        ts: Number(p[0]),
+        ma: Math.max(0, Number(p[1] || 0)),
+        w: Math.max(0, Number(p[2] || 0) / 100),
+        t: Number(p[3] || 0) / 10,
+      }))
+      .sort((a, b) => a.ts - b.ts);
 
-    const colors = THEME_COLORS[getEffectiveTheme()] || THEME_COLORS.dark;
-    const padL = 8, padR = 8, padT = 12, padB = 18;
-    const cw = w - padL - padR, ch = h - padT - padB;
-    const valAt = (p, ci) => (ci === 2 ? Number(p[2] || 0) / 100 : (ci === 3 ? Number(p[3] || 0) / 10 : Number(p[1] || 0)));
+    const pal = THEME_COLORS[getEffectiveTheme()] || THEME_COLORS.dark;
+    const isW = telMetric === "w";
+    const priColor = isW ? pal.warn : pal.ok;
+    const priOf = (b) => (isW ? b.w : b.ma);
 
-    ctx.strokeStyle = colors.grid;
-    ctx.lineWidth = 1;
-    [0.25, 0.5, 0.75].forEach((f) => {
-      const y = padT + ch * f;
-      ctx.beginPath();
-      ctx.moveTo(padL, y);
-      ctx.lineTo(padL + cw, y);
-      ctx.stroke();
-    });
+    const padL = isW ? 36 : 46;
+    const padR = 36;
+    const padT = isW ? 14 : 20;
+    const padB = 22;
+    const cw = w - padL - padR;
+    const ch = h - padT - padB;
 
     if (pts.length < 2) {
-      ctx.fillStyle = colors.txt || "#8E98AA";
-      ctx.font = "600 11px sans-serif";
+      ctx.fillStyle = pal.axis;
+      ctx.font = "600 11.5px -apple-system, BlinkMacSystemFont, Roboto, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(t(telMode === "chg" ? "tel.no_charge" : "tel.collecting"), w / 2, h / 2);
+      telChartGeom = null;
+      updateTelReadout(null);
       return;
     }
 
-    function plotIdx(colIdx, stroke, padMin, fmtTick) {
-      const vals = pts.map((p) => valAt(p, colIdx));
-      let mn = Math.min(...vals) - padMin;
-      let mx = Math.max(...vals) + padMin;
-      if (mx <= mn) mx = mn + 1;
-      const spanTs = Math.max(1, endTs - startTs);
-      const coords = pts.map((p) => [
-        padL + ((p[0] - startTs) / spanTs) * cw,
-        padT + ch - ((valAt(p, colIdx) - mn) / (mx - mn)) * ch,
-      ]);
-      const grad = ctx.createLinearGradient(0, padT, 0, padT + ch);
-      grad.addColorStop(0, stroke);
-      grad.addColorStop(1, "transparent");
-      ctx.save();
-      ctx.globalAlpha = 0.14;
-      ctx.fillStyle = grad;
+    const buckets = buildTelBuckets(pts, gridStart, gridEnd, bucketCount);
+    const lastB = buckets[buckets.length - 1];
+    if (lastB && lastB.t1 > endTs) lastB.t1 = endTs;
+    const activeBuckets = buckets.filter((b) => b.hasData);
+    if (!activeBuckets.length) {
+      telChartGeom = null;
+      updateTelReadout(null);
+      return;
+    }
+
+    let rawMax = 0;
+    for (let i = 0; i < activeBuckets.length; i++) {
+      const v = priOf(activeBuckets[i]);
+      if (v > rawMax) rawMax = v;
+    }
+    const pMax = niceMaxZero(rawMax, isW);
+    const [tLo, tHi] = niceTempBounds(activeBuckets.map((b) => b.t));
+    const yT = (v) => padT + ch - ((v - tLo) / (tHi - tLo)) * ch;
+
+    // Horizontal grid + clean outer left (0..pMax) & right (Temp °C) axes
+    ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, Roboto, sans-serif";
+    for (let i = 0; i < 3; i++) {
+      const f = i / 2;
+      const y = padT + ch * (1 - f);
+      ctx.strokeStyle = pal.grid;
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(coords[0][0], padT + ch);
-      coords.forEach(([x, y]) => ctx.lineTo(x, y));
-      ctx.lineTo(coords[coords.length - 1][0], padT + ch);
-      ctx.closePath();
+      ctx.moveTo(padL, Math.round(y) + 0.5);
+      ctx.lineTo(padL + cw, Math.round(y) + 0.5);
+      ctx.stroke();
+
+      ctx.fillStyle = pal.axis;
+      ctx.textAlign = "right";
+      const lv = pMax * f;
+      ctx.fillText(isW ? `${lv % 1 === 0 ? lv.toFixed(0) : lv.toFixed(1)}W` : `${Math.round(lv)}`, padL - 5, y + 3.5);
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = pal.danger;
+      ctx.fillText(`${Math.round(tLo + (tHi - tLo) * f)}°C`, padL + cw + 5, y + 3.5);
+    }
+    if (!isW) {
+      ctx.fillStyle = pal.axis;
+      ctx.font = "600 8.5px -apple-system, BlinkMacSystemFont, Roboto, sans-serif";
+      ctx.textAlign = "right";
+      ctx.fillText("mA", padL - 5, 9);
+    }
+
+    const slotW = cw / bucketCount;
+    const barW = Math.max(4, slotW * 0.64);
+    let selIdx = null;
+    if (telScrubFrac !== null) {
+      selIdx = Math.max(0, Math.min(bucketCount - 1, Math.floor(telScrubFrac * bucketCount)));
+      if (!buckets[selIdx].hasData) {
+        let best = 0;
+        let bestD = Infinity;
+        for (let idx = 0; idx < buckets.length; idx++) {
+          if (!buckets[idx].hasData) continue;
+          const d = Math.abs(idx - selIdx);
+          if (d < bestD) { bestD = d; best = idx; }
+        }
+        selIdx = best;
+      }
+    }
+
+    // Rounded-top vertical bars
+    for (let idx = 0; idx < buckets.length; idx++) {
+      const b = buckets[idx];
+      if (!b.hasData) continue;
+      const x = padL + idx * slotW + (slotW - barW) / 2;
+      const val = priOf(b);
+      const barH = Math.max(2, (val / pMax) * ch);
+      const y = padT + ch - barH;
+      ctx.save();
+      ctx.fillStyle = priColor;
+      ctx.globalAlpha = selIdx === null ? 0.85 : (idx === selIdx ? 1.0 : pal.barDim);
+      roundRectTop(ctx, x, y, barW, barH, 4);
       ctx.fill();
       ctx.restore();
+    }
 
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = 2.2;
-      ctx.lineJoin = "round";
+    // Fritsch-Carlson monotone cubic smooth Temp (°C) line across populated buckets
+    const tCoords = [];
+    for (let idx = 0; idx < buckets.length; idx++) {
+      const b = buckets[idx];
+      if (!b.hasData) continue;
+      const cx = padL + idx * slotW + slotW / 2;
+      tCoords.push([cx, yT(b.t)]);
+    }
+    if (tCoords.length >= 2) {
+      ctx.save();
       ctx.beginPath();
-      coords.forEach(([x, y], idx) => {
-        if (idx === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
+      traceMonotonePath(ctx, tCoords);
+      ctx.strokeStyle = pal.danger;
+      ctx.lineWidth = 2.0;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
       ctx.stroke();
-      return fmtTick ? [fmtTick(mx), fmtTick(mn)] : null;
+      ctx.restore();
+    } else if (tCoords.length === 1) {
+      ctx.fillStyle = pal.danger;
+      ctx.beginPath();
+      ctx.arc(tCoords[0][0], tCoords[0][1], 3.0, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    let yTicks = null;
-    if (telSeriesVis.ma) yTicks = plotIdx(1, colors.ok, 40, (v) => `${Math.round(v)}mA`);
-    if (telSeriesVis.w) {
-      const wt = plotIdx(2, colors.accent, 0.3, (v) => `${v.toFixed(1)}W`);
-      if (!yTicks) yTicks = wt;
-    }
-    if (telSeriesVis.t) {
-      const tt = plotIdx(3, colors.warn, 1.5, (v) => `${v.toFixed(0)}°C`);
-      if (!yTicks) yTicks = tt;
+    // Active scrub guide, Temp highlight dot, floating tooltip & readout
+    if (selIdx !== null && buckets[selIdx].hasData) {
+      const b = buckets[selIdx];
+      const cx = padL + selIdx * slotW + slotW / 2;
+      const pyT = yT(b.t);
+      const pyTop = padT + ch - Math.max(2, (priOf(b) / pMax) * ch);
+
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = pal.guide;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(cx, padT);
+      ctx.lineTo(cx, padT + ch);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = pal.danger;
+      ctx.beginPath();
+      ctx.arc(cx, pyT, 4.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = pal.surf;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      const sg = telMode === "dis" ? "-" : "+";
+      const tipPri = isW ? `${b.w.toFixed(2)} W` : `${sg}${Math.round(b.ma).toLocaleString()} mA`;
+      const tipRange = telWinSec <= 60
+        ? `${fmtTelSec(b.t0)}–${fmtTelSec(b.t1)}`
+        : `${fmtTelTime(b.t0)}–${fmtTelTime(b.t1)}`;
+      drawTelTooltip(
+        ctx,
+        cx,
+        Math.min(pyTop, pyT),
+        `${tipPri} • ${b.t.toFixed(1)}°C`,
+        tipRange,
+        padL,
+        padL + cw,
+        padT,
+        pal
+      );
+      updateTelReadout(b);
+    } else {
+      updateTelReadout(null);
     }
 
-    ctx.fillStyle = colors.txt || "#8E98AA";
-    ctx.font = "600 9.5px sans-serif";
-    if (yTicks) {
-      ctx.textAlign = "left";
-      ctx.fillText(yTicks[0], padL + 2, padT + 9);
-      ctx.fillText(yTicks[1], padL + 2, padT + ch - 3);
+    // 4 evenly spaced X-axis timestamps
+    ctx.fillStyle = pal.axis;
+    ctx.font = telWinSec <= 60
+      ? "600 9px -apple-system, BlinkMacSystemFont, Roboto, sans-serif"
+      : "600 9.5px -apple-system, BlinkMacSystemFont, Roboto, sans-serif";
+    const tickCount = 4;
+    for (let i = 0; i < tickCount; i++) {
+      const f = i / (tickCount - 1);
+      const x = padL + cw * f;
+      const ts = Math.min(endTs, gridStart + (gridEnd - gridStart) * f);
+      ctx.textAlign = i === 0 ? "left" : (i === tickCount - 1 ? "right" : "center");
+      ctx.fillText(telWinSec <= 60 ? fmtTelSec(ts) : fmtTelTime(ts), x, h - 4);
     }
-    const fmtTickTm = (ts) => new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
-    ctx.textAlign = "left";
-    ctx.fillText(fmtTickTm(startTs), padL + 2, h - 3);
-    ctx.textAlign = "right";
-    ctx.fillText(isLive ? "Live" : fmtTickTm(endTs), padL + cw - 2, h - 3);
+
+    telChartGeom = { padL, cw };
   }
 
   function renderTelemetry(d) {
@@ -1737,7 +2220,9 @@
       ["st-ma-avg", "st-ma-min", "st-ma-max", "st-w-avg", "st-w-min", "st-w-max", "st-t-avg", "st-t-min", "st-t-max"]
         .forEach((id) => setText(id, "--"));
     }
-    requestAnimationFrame(drawChart);
+    if ($("page-power")?.classList.contains("active") && $("pwr-live")?.classList.contains("active")) {
+      requestAnimationFrame(drawChart);
+    }
   }
 
   async function loadAndRenderTelemetry() {
@@ -1918,8 +2403,11 @@
     const q = ($("gb-search")?.value || "").toLowerCase().trim();
 
     const pkgs = new Set();
-    allAppsList.forEach((a) => { if (a.pkg) pkgs.add(a.pkg); });
-    gameSet.forEach((p) => pkgs.add(p));
+    if (appMetaInfo.size > 0) {
+      allAppsList.forEach((a) => { if (a.pkg) pkgs.add(a.pkg); });
+    } else {
+      gameSet.forEach((p) => pkgs.add(p));
+    }
 
     const items = Array.from(pkgs).map((pkg) => {
       const am = appMetaInfo.get(pkg);
@@ -1946,7 +2434,10 @@
       return APP_COLLATOR.compare(a.label, b.label);
     });
 
-    setText("gb-list-sub", t("gb.list_sub", { n: gameSet.size }));
+    const boostedCount = appMetaInfo.size > 0
+      ? Array.from(gameSet).filter((p) => appMetaInfo.has(p)).length
+      : gameSet.size;
+    setText("gb-list-sub", t("gb.list_sub", { n: boostedCount }));
     box.innerHTML = "";
     if (!items.length) {
       box.innerHTML = `<div class="empty-note">${escHtml(t("common.no_matching_apps"))}</div>`;
@@ -2081,7 +2572,7 @@
     const caps = (lastStateData && lastStateData.capabilities) || {};
     const protSet = new Set([
       caps.home_launcher, caps.ime_pkg, caps.root_mgr_pkg,
-      "com.flow.monitor.ui", "com.android.systemui", "com.termux",
+      "com.flow.app", "com.android.systemui", "com.termux",
       "com.android.phone", "com.android.providers.telephony", "com.android.mms",
       "com.google.android.gms", "com.android.vending", "com.android.settings",
       "com.android.keychain", "com.topjohnwu.magisk", "me.weishu.kernelsu", "me.bmax.apatch",
@@ -3652,37 +4143,86 @@
   }
 
   /* ---- System > Guard (Adblock, Per-App Firewall, App Control) ---- */
+  function isValidDnsHost(h) {
+    const s = String(h || "").trim().toLowerCase();
+    return s.length > 0 && s.length <= 253 && ADB_FQDN_RE.test(s) && ADB_TLD_ALPHA_RE.test(s);
+  }
+
   function renderAdblockCard() {
-    const d = guardAdbCache;
-    if (!d) return;
-    if ($("chk-adblock")) $("chk-adblock").checked = !!d.enabled;
+    const d = guardAdbCache || {};
+    const cfg = (lastStateData && lastStateData.config) || {};
+    const hasCache = !!guardAdbCache;
+    if (!hasCache && !lastStateData) return;
+
+    const enabled = hasCache ? !!d.enabled : (Number(cfg.adblock_enabled) === 1);
+    const mode = (d.mode === "dns" || d.mode === "hosts")
+      ? d.mode
+      : ((cfg.adblock_mode === "dns" || cfg.adblock_mode === "hosts") ? cfg.adblock_mode : "dns");
+    const dnsHost = String(d.dns_host || cfg.adblock_dns_host || "dns.adguard-dns.com").trim().toLowerCase();
+    const isPreset = ADB_DNS_PRESETS.has(dnsHost);
+
+    if ($("chk-adblock")) $("chk-adblock").checked = enabled;
+    setActiveSeg("adb-mode-seg", "data-adbmode", mode);
+    $("adb-dns-pane")?.classList.toggle("hidden", mode !== "dns");
+    $("adb-hosts-pane")?.classList.toggle("hidden", mode === "dns");
+
+    const showCustom = !isPreset || adbCustomOpen;
+    setActiveSeg("adb-dns-preset-seg", "data-dnshost", showCustom ? "custom" : dnsHost);
+    $("adb-dns-custom-row")?.classList.toggle("hidden", !showCustom);
+    const dnsInp = $("inp-adb-dns");
+    if (dnsInp && document.activeElement !== dnsInp) {
+      if (!showCustom) {
+        dnsInp.value = "";
+      } else if (!isPreset && !adbCustomOpen) {
+        dnsInp.value = dnsHost;
+      } else if (!dnsInp.value.trim()) {
+        dnsInp.value = dnsHost;
+      }
+    }
+    setText("adb-dns-info", t("guard.adb_dns_info", { host: dnsHost }));
+
     const pill = $("adb-status-pill");
     if (pill) {
-      pill.textContent = t(d.mounted ? "guard.adb_mounted" : (d.enabled ? "guard.on" : "guard.off"));
-      pill.className = "pill " + (d.mounted ? "ok" : "accent");
+      let pillTxt = t("guard.off");
+      let pillCls = "pill accent";
+      if (d.backend === "private_dns" || (mode === "dns" && d.mounted)) {
+        pillTxt = t("guard.adb_dns_active");
+        pillCls = "pill ok";
+      } else if (d.mounted) {
+        pillTxt = t("guard.adb_mounted");
+        pillCls = "pill ok";
+      } else if (enabled) {
+        pillTxt = t("guard.on");
+        pillCls = "pill accent";
+      }
+      pill.textContent = pillTxt;
+      pill.className = pillCls;
     }
-    setText("adb-domains", t("guard.adb_domains", { n: Number(d.domains || 0).toLocaleString() }));
-    setText("adb-updated", d.updated_ts > 0 ? t("guard.adb_upd_ts", { when: fmtDateShort(d.updated_ts) }) : t("guard.adb_upd_never"));
-    const chips = $("adb-wl-chips");
-    if (chips) {
-      const wl = Array.isArray(d.whitelist) ? d.whitelist : [];
-      chips.innerHTML = wl.length
-        ? wl.map((dom) => `<span class="guard-chip">${escHtml(dom)}<button type="button" data-wldel="${escHtml(dom)}" aria-label="Remove">&times;</button></span>`).join("")
-        : `<span class="card-sub">${escHtml(t("guard.wl_empty"))}</span>`;
-      chips.querySelectorAll("button[data-wldel]").forEach((b) => {
-        b.addEventListener("click", async () => {
-          if (b.disabled) return;
-          const dom = b.getAttribute("data-wldel");
-          b.disabled = true;
-          try {
-            const r = await ctl("adblock_whitelist", "del", dom);
-            if (r && r.ok) await loadAdblockState(true);
-            else showToast(r?.err || t("toast.save_failed"));
-          } finally {
-            b.disabled = false;
-          }
+
+    if (hasCache) {
+      setText("adb-domains", t("guard.adb_domains", { n: Number(d.domains || 0).toLocaleString() }));
+      setText("adb-updated", d.updated_ts > 0 ? t("guard.adb_upd_ts", { when: fmtDateShort(d.updated_ts) }) : t("guard.adb_upd_never"));
+      const chips = $("adb-wl-chips");
+      if (chips) {
+        const wl = Array.isArray(d.whitelist) ? d.whitelist : [];
+        chips.innerHTML = wl.length
+          ? wl.map((dom) => `<span class="guard-chip">${escHtml(dom)}<button type="button" data-wldel="${escHtml(dom)}" aria-label="Remove">&times;</button></span>`).join("")
+          : `<span class="card-sub">${escHtml(t("guard.wl_empty"))}</span>`;
+        chips.querySelectorAll("button[data-wldel]").forEach((b) => {
+          b.addEventListener("click", async () => {
+            if (b.disabled) return;
+            const dom = b.getAttribute("data-wldel");
+            b.disabled = true;
+            try {
+              const r = await ctl("adblock_whitelist", "del", dom);
+              if (r && r.ok) await loadAdblockState(true);
+              else showToast(r?.err || t("toast.save_failed"));
+            } finally {
+              b.disabled = false;
+            }
+          });
         });
-      });
+      }
     }
   }
 
@@ -3910,6 +4450,291 @@
     return false;
   }
 
+  /* ---- Non-Intrusive In-App Update Notification (UI-Only, 12h Cache, Silent Offline) ---- */
+  function openExternalUrlCompat(url) {
+    if (typeof url !== "string" || !url.startsWith("https://")) return;
+    if (HAS_NATIVE && typeof window.FlowNative.openUrl === "function") {
+      try { window.FlowNative.openUrl(url); return; } catch (e) {}
+    }
+    try { window.open(url, "_blank", "noopener,noreferrer"); } catch (e) {}
+  }
+
+  function isAutoUpdateEnabled() {
+    try { return localStorage.getItem(UPDATE_AUTO_KEY) !== "0"; } catch (e) { return true; }
+  }
+
+  function setAutoUpdateEnabled(on) {
+    try { localStorage.setItem(UPDATE_AUTO_KEY, on ? "1" : "0"); } catch (e) {}
+  }
+
+  function getDismissedUpdateVc() {
+    try { return localStorage.getItem(UPDATE_DISMISS_KEY) || ""; } catch (e) { return ""; }
+  }
+
+  function setDismissedUpdateVc(vc) {
+    try { localStorage.setItem(UPDATE_DISMISS_KEY, String(vc || "")); } catch (e) {}
+  }
+
+  function validateUpdatePayload(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const rawVer = String(raw.version || "").trim();
+    if (!/^v?\d+\.\d+\.\d+(?:[.-][A-Za-z0-9._-]+)?$/.test(rawVer)) return null;
+    const version = rawVer.startsWith("v") ? rawVer : ("v" + rawVer);
+    const versionCode = Number(raw.versionCode);
+    if (!Number.isInteger(versionCode) || versionCode <= 0) return null;
+    const zipUrl = String(raw.zipUrl || "").trim();
+    if (!zipUrl.startsWith("https://github.com/bagaasadit/Flow-Engine/") || /[\s"'<>\\]/.test(zipUrl) || zipUrl.includes("..")) return null;
+    const rawCl = String(raw.changelog || "").trim();
+    const clSafe = !/[\s"'<>\\]/.test(rawCl) && !rawCl.includes("..");
+    const changelog = (clSafe && rawCl.startsWith("https://raw.githubusercontent.com/bagaasadit/Flow-Engine/"))
+      ? rawCl : UPDATE_CHANGELOG_FALLBACK_URL;
+    return { version, versionCode, zipUrl, changelog };
+  }
+
+  function readUpdateCache() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(UPDATE_CACHE_KEY) || "null");
+      if (!raw || !Number.isFinite(raw.checkedAt)) return null;
+      const age = Date.now() - raw.checkedAt;
+      if (age < 0 || age >= UPDATE_CACHE_TTL_MS) return null;
+      return validateUpdatePayload(raw);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function writeUpdateCache(info) {
+    try {
+      localStorage.setItem(UPDATE_CACHE_KEY, JSON.stringify({ ...info, checkedAt: Date.now() }));
+    } catch (e) {}
+  }
+
+  function isRemoteUpdateNewer(info) {
+    return !!(info && Number(info.versionCode) > APP_VERSION_CODE);
+  }
+
+  async function fetchTextWithTimeout(url, timeoutMs) {
+    if (typeof fetch !== "function") throw new Error("no_fetch");
+    const hasAbort = typeof AbortController !== "undefined";
+    const ctrl = hasAbort ? new AbortController() : null;
+    let timer = null;
+    try {
+      const textPromise = fetch(url, {
+        method: "GET",
+        cache: "no-store",
+        signal: ctrl ? ctrl.signal : undefined,
+      }).then((resp) => {
+        if (!resp || !resp.ok) throw new Error("http_" + (resp ? resp.status : 0));
+        return resp.text();
+      });
+      textPromise.catch(() => {});
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+          reject(new Error("timeout"));
+        }, timeoutMs);
+      });
+      timeoutPromise.catch(() => {});
+      return await Promise.race([textPromise, timeoutPromise]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function renderUpdateBanner() {
+    const el = $("update-banner");
+    if (!el) return;
+    const show = isRemoteUpdateNewer(latestUpdateInfo) &&
+      String(getDismissedUpdateVc()) !== String(latestUpdateInfo.versionCode);
+    el.classList.toggle("hidden", !show);
+    if (show) {
+      setText("upd-banner-ver", latestUpdateInfo.version);
+    }
+  }
+
+  function renderUpdateSettingsStatus() {
+    const box = $("upd-check-status");
+    if (!box) return;
+    const curVer = lastStateData?.version || APP_VERSION_STR;
+    if (!lastUpdateCheckMode) {
+      box.className = "result-banner hidden";
+      box.innerHTML = "";
+      return;
+    }
+    if (lastUpdateCheckMode === "avail" && latestUpdateInfo) {
+      box.className = "result-banner ok";
+      box.innerHTML =
+        t("upd.status_avail", { ver: escHtml(latestUpdateInfo.version), cur: escHtml(curVer) }) +
+        `<div class="upd-status-acts">` +
+          `<button type="button" class="chip-btn" id="btn-upd-st-cl">${escHtml(t("upd.btn_changelog"))}</button>` +
+          `<button type="button" class="chip-btn on-ok" id="btn-upd-st-go">${escHtml(t("upd.btn_update"))}</button>` +
+        `</div>`;
+      $("btn-upd-st-cl")?.addEventListener("click", () => openUpdateChangelogModal());
+      $("btn-upd-st-go")?.addEventListener("click", () => openUpdateActionModal());
+    } else if (lastUpdateCheckMode === "latest") {
+      box.className = "result-banner ok";
+      box.innerHTML = t("upd.status_latest", { cur: escHtml(curVer) });
+    } else {
+      box.className = "result-banner warn";
+      box.textContent = t("upd.status_offline");
+    }
+  }
+
+  function formatChangelogInline(text) {
+    let s = escHtml(text);
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    s = s.replace(/\*\*((?:(?!\*\*).)+)\*\*/g, "<strong>$1</strong>");
+    return s;
+  }
+
+  function parseChangelogSection(md, targetVer) {
+    const lines = String(md || "").replace(/\r\n?/g, "\n").split("\n");
+    const want = String(targetVer || "").trim().toLowerCase();
+    const wantBare = want.replace(/^v/, "");
+    let startIdx = -1;
+    let firstHeadingIdx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^##\s+(.+)$/.exec(lines[i].trim());
+      if (!m) continue;
+      if (firstHeadingIdx < 0) firstHeadingIdx = i;
+      const head = m[1].trim().toLowerCase().replace(/^\[([^\]]+)\]/, "$1");
+      if (head === want || head.startsWith(want + " ") || head === wantBare || head.startsWith(wantBare + " ")) {
+        startIdx = i;
+        break;
+      }
+    }
+    if (startIdx < 0) startIdx = firstHeadingIdx;
+    if (startIdx < 0) return "";
+    const bullets = [];
+    for (let i = startIdx + 1; i < lines.length && bullets.length < 40; i++) {
+      const ln = lines[i];
+      if (/^##\s+/.test(ln.trim())) break;
+      const bm = /^(\s*)[-*]\s+(.+)$/.exec(ln);
+      if (bm && bm[2].trim()) {
+        const subCls = bm[1].length >= 2 ? ' class="upd-sub-li"' : "";
+        bullets.push(`<li${subCls}>${formatChangelogInline(bm[2].trim())}</li>`);
+      }
+    }
+    return bullets.length ? `<ul>${bullets.join("")}</ul>` : "";
+  }
+
+  async function openUpdateChangelogModal() {
+    if (!latestUpdateInfo) return;
+    const info = latestUpdateInfo;
+    const seq = ++updateClSeq;
+    setText("upd-cl-title", t("upd.changelog_ver", { ver: info.version }));
+    const body = $("upd-cl-body");
+    $("update-changelog-modal")?.classList.remove("hidden");
+    if (!body) return;
+    if (updateChangelogCache.has(info.versionCode)) {
+      body.innerHTML = updateChangelogCache.get(info.versionCode);
+      return;
+    }
+    body.textContent = t("upd.changelog_loading");
+    try {
+      const md = await fetchTextWithTimeout(info.changelog, UPDATE_FETCH_TIMEOUT_MS);
+      if (seq !== updateClSeq || !alive) return;
+      const html = parseChangelogSection(md, info.version);
+      if (html) {
+        updateChangelogCache.set(info.versionCode, html);
+        body.innerHTML = html;
+      } else {
+        body.textContent = t("upd.changelog_err");
+      }
+    } catch (e) {
+      if (seq !== updateClSeq || !alive) return;
+      body.textContent = t("upd.changelog_err");
+    }
+  }
+
+  function openUpdateActionModal() {
+    if (!latestUpdateInfo) return;
+    const info = latestUpdateInfo;
+    setText("upd-act-cur", lastStateData?.version || APP_VERSION_STR);
+    setText("upd-act-new", info.version);
+    const dlBtn = $("btn-upd-download");
+    if (dlBtn) dlBtn.setAttribute("href", info.zipUrl);
+    const relBtn = $("btn-upd-release");
+    if (relBtn) relBtn.setAttribute("href", `${UPDATE_RELEASES_URL}/tag/${encodeURIComponent(info.version)}`);
+    $("update-changelog-modal")?.classList.add("hidden");
+    $("update-action-modal")?.classList.remove("hidden");
+  }
+
+  async function checkAppUpdate(manual = false) {
+    if (updateCheckInFlight) {
+      if (!manual) return;
+      updateCheckPendingManual = true;
+      const btn = $("btn-check-update");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = t("set.checking_upd");
+      }
+      if (updateCheckPromise) {
+        try { await updateCheckPromise; } catch (e) {}
+      }
+      return;
+    }
+    if (!manual && !isAutoUpdateEnabled()) return;
+    if (!manual) {
+      const cached = readUpdateCache();
+      if (cached) {
+        latestUpdateInfo = cached;
+        if (isRemoteUpdateNewer(cached)) {
+          lastUpdateCheckMode = "avail";
+          renderUpdateSettingsStatus();
+        }
+        renderUpdateBanner();
+        return;
+      }
+    }
+    updateCheckInFlight = true;
+    updateCheckPendingManual = !!manual;
+    const btn = $("btn-check-update");
+    if (manual && btn) {
+      btn.disabled = true;
+      btn.textContent = t("set.checking_upd");
+    }
+    const run = (async () => {
+      try {
+        const txt = await fetchTextWithTimeout(UPDATE_JSON_URL, UPDATE_FETCH_TIMEOUT_MS);
+        const parsed = validateUpdatePayload(JSON.parse(txt));
+        if (!parsed) throw new Error("invalid_update_json");
+        writeUpdateCache(parsed);
+        latestUpdateInfo = parsed;
+        const isManual = manual || updateCheckPendingManual;
+        if (isRemoteUpdateNewer(parsed)) {
+          if (isManual && String(getDismissedUpdateVc()) === String(parsed.versionCode)) {
+            setDismissedUpdateVc("");
+          }
+          lastUpdateCheckMode = "avail";
+          renderUpdateSettingsStatus();
+        } else if (isManual) {
+          lastUpdateCheckMode = "latest";
+          renderUpdateSettingsStatus();
+        } else if (lastUpdateCheckMode === "avail") {
+          lastUpdateCheckMode = null;
+          renderUpdateSettingsStatus();
+        }
+        renderUpdateBanner();
+      } catch (e) {
+        if (manual || updateCheckPendingManual) {
+          lastUpdateCheckMode = "offline";
+          renderUpdateSettingsStatus();
+        }
+      } finally {
+        if ((manual || updateCheckPendingManual) && btn) {
+          btn.disabled = false;
+          btn.textContent = t("set.check_upd");
+        }
+        updateCheckInFlight = false;
+        updateCheckPendingManual = false;
+        updateCheckPromise = null;
+      }
+    })();
+    updateCheckPromise = run;
+    return run;
+  }
+
   let fxInfoSeq = 0;
 
   function bindUi() {
@@ -3991,13 +4816,7 @@
       });
     });
 
-    // Overview Hero Checks & 2x2 Bento Split-Tap
-    $("btn-checks")?.addEventListener("click", () => {
-      const g = $("checks-grid");
-      const closed = g.classList.toggle("hidden");
-      $("checks-chev")?.classList.toggle("open", !closed);
-    });
-
+    // Overview 2x2 Bento Split-Tap
     const toggleFeature = async (key, chkId, colId, titleKey) => {
       if (!lastStateData) lastStateData = { config: {} };
       if (!lastStateData.config) lastStateData.config = {};
@@ -4242,17 +5061,54 @@
       });
     });
 
-    // Power > Live Controls
-    bindSeg("tel-mode-seg", "data-telmode", (v) => { telMode = v; if (lastTelData) renderTelemetry(lastTelData); });
-    bindSeg("tel-win-seg", "data-win", (v) => { telWinSec = Number(v); if (lastTelData) renderTelemetry(lastTelData); });
-    $("tel-legend")?.querySelectorAll("button").forEach((b) => {
-      b.addEventListener("click", () => {
-        const s = b.getAttribute("data-series");
-        telSeriesVis[s] = !telSeriesVis[s];
-        b.classList.toggle("off", !telSeriesVis[s]);
+    // Power > Live Controls (Idea 3 Metric Switcher + Touch Scrub)
+    bindSeg("tel-mode-seg", "data-telmode", (v) => {
+      telMode = v;
+      telScrubFrac = null;
+      if (lastTelData) renderTelemetry(lastTelData);
+    });
+    bindSeg("tel-win-seg", "data-win", (v) => {
+      telWinSec = Number(v);
+      telScrubFrac = null;
+      if (lastTelData) renderTelemetry(lastTelData);
+    });
+    bindSeg("tel-metric-seg", "data-tmet", (v) => {
+      telMetric = v === "ma" ? "ma" : "w";
+      syncTelMetricUi();
+      drawChart();
+    });
+    syncTelMetricUi();
+    const telCanvas = $("tel-chart");
+    if (telCanvas) {
+      let telScrubbing = false;
+      const scrubFromEvent = (ev) => {
+        if (!telChartGeom) return;
+        const rect = telCanvas.getBoundingClientRect();
+        const x = ev.clientX - rect.left;
+        telScrubFrac = Math.max(0, Math.min(1, (x - telChartGeom.padL) / Math.max(1, telChartGeom.cw)));
+        drawChart();
+      };
+      telCanvas.addEventListener("pointerdown", (ev) => {
+        telScrubbing = true;
+        scrubFromEvent(ev);
+      });
+      telCanvas.addEventListener("pointermove", (ev) => {
+        if (!telScrubbing) return;
+        scrubFromEvent(ev);
+      });
+      window.addEventListener("pointerup", () => { telScrubbing = false; });
+      window.addEventListener("pointercancel", () => { telScrubbing = false; });
+      telCanvas.addEventListener("dblclick", () => {
+        telScrubFrac = null;
         drawChart();
       });
-    });
+      document.addEventListener("pointerdown", (ev) => {
+        if (telScrubFrac !== null && !ev.target.closest("#tel-chart") && !ev.target.closest("#tel-metric-seg")) {
+          telScrubFrac = null;
+          drawChart();
+        }
+      });
+    }
 
     const chkBind = (id, key, opts = {}) => {
       $(id)?.addEventListener("change", async (e) => {
@@ -4287,7 +5143,17 @@
     chkBind("chk-sleep", "auto_sleep_enabled", { colId: "col-sleep", onKey: "sleep.toast_on", offKey: "sleep.toast_off" });
     chkBind("chk-sleep-radios", "auto_sleep_radios", { onKey: "sleep.toast_radios_on", offKey: "sleep.toast_radios_off" });
     chkBind("chk-bypass", "bypass_charging", { onKey: "toast.bypass_on", offKey: "toast.bypass_off" });
-    chkBind("chk-auto-bypass", "auto_bypass_game", { onKey: "toast.autobypass_on", offKey: "toast.autobypass_off" });
+    chkBind("chk-auto-bypass", "auto_bypass_game", {
+      guardFn: () => {
+        if (lastStateData?.capabilities?.bypass_supported === false) {
+          showToast(t("gb.auto_byp_unavail"));
+          return false;
+        }
+        return true;
+      },
+      onKey: "toast.autobypass_on",
+      offKey: "toast.autobypass_off",
+    });
     chkBind("chk-bypass-notify", "bypass_notify", { onKey: "toast.bpnotify_on", offKey: "toast.bpnotify_off" });
     chkBind("chk-chg-full-notif", "charge_full_notify", { onKey: "toast.full_notif_on", offKey: "toast.full_notif_off" });
     chkBind("chk-chg-lim-notif", "charge_limit_notify", { onKey: "toast.lim_notif_on", offKey: "toast.lim_notif_off" });
@@ -4490,6 +5356,103 @@
       }
     });
 
+    let adbModeInFlight = false;
+    bindSeg("adb-mode-seg", "data-adbmode", async (mode) => {
+      const prevMode = (guardAdbCache?.mode === "dns" || guardAdbCache?.mode === "hosts")
+        ? guardAdbCache.mode
+        : ((lastStateData?.config?.adblock_mode === "dns" || lastStateData?.config?.adblock_mode === "hosts")
+          ? lastStateData.config.adblock_mode : "dns");
+      if (adbModeInFlight || mode === prevMode) {
+        setActiveSeg("adb-mode-seg", "data-adbmode", prevMode);
+        return;
+      }
+      adbModeInFlight = true;
+      $("adb-dns-pane")?.classList.toggle("hidden", mode !== "dns");
+      $("adb-hosts-pane")?.classList.toggle("hidden", mode === "dns");
+      try {
+        const r = await saveConf("adblock_mode", mode);
+        if (r && r.ok) {
+          if (guardAdbCache) guardAdbCache.mode = mode;
+          showToast(t(mode === "dns" ? "guard.adb_mode_dns_toast" : "guard.adb_mode_hosts_toast"));
+          await loadAdblockState(true);
+        } else {
+          setActiveSeg("adb-mode-seg", "data-adbmode", prevMode);
+          renderAdblockCard();
+        }
+      } finally {
+        adbModeInFlight = false;
+      }
+    });
+    let adbDnsInFlight = false;
+    bindSeg("adb-dns-preset-seg", "data-dnshost", async (val) => {
+      const curHost = String(guardAdbCache?.dns_host || lastStateData?.config?.adblock_dns_host || "dns.adguard-dns.com").trim().toLowerCase();
+      if (val === "custom") {
+        adbCustomOpen = true;
+        $("adb-dns-custom-row")?.classList.remove("hidden");
+        const inp = $("inp-adb-dns");
+        if (inp) {
+          if (!inp.value.trim()) inp.value = curHost;
+          setTimeout(() => inp.focus(), 20);
+        }
+        return;
+      }
+      if (adbDnsInFlight) {
+        renderAdblockCard();
+        return;
+      }
+      adbCustomOpen = false;
+      $("adb-dns-custom-row")?.classList.add("hidden");
+      if (val === curHost) {
+        renderAdblockCard();
+        return;
+      }
+      adbDnsInFlight = true;
+      try {
+        const r = await saveConf("adblock_dns_host", val);
+        if (r && r.ok) {
+          if (guardAdbCache) guardAdbCache.dns_host = val;
+          showToast(t("guard.adb_dns_saved", { host: val }));
+          await loadAdblockState(true);
+        } else {
+          renderAdblockCard();
+        }
+      } finally {
+        adbDnsInFlight = false;
+      }
+    });
+    const saveCustomDnsHost = async () => {
+      const btn = $("btn-adb-dns-save");
+      const inp = $("inp-adb-dns");
+      const val = String(inp?.value || "").trim().toLowerCase();
+      if (!isValidDnsHost(val)) {
+        showToast(t("err.invalid_domain"));
+        return;
+      }
+      if (adbDnsInFlight) return;
+      adbDnsInFlight = true;
+      if (btn) btn.disabled = true;
+      try {
+        const r = await saveConf("adblock_dns_host", val);
+        if (r && r.ok) {
+          adbCustomOpen = !ADB_DNS_PRESETS.has(val);
+          if (guardAdbCache) guardAdbCache.dns_host = val;
+          showToast(t("guard.adb_dns_saved", { host: val }));
+          await loadAdblockState(true);
+        } else {
+          renderAdblockCard();
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+        adbDnsInFlight = false;
+      }
+    };
+    $("btn-adb-dns-save")?.addEventListener("click", saveCustomDnsHost);
+    $("inp-adb-dns")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveCustomDnsHost();
+      }
+    });
     $("btn-adb-update")?.addEventListener("click", async function () {
       this.disabled = true;
       showToast(t("guard.adb_updating"));
@@ -4733,9 +5696,15 @@
     });
     bindSeg("gb-filter-seg", "data-gf", (v) => { gbFilter = v; renderGames(); });
     bindSeg("hib-mode-seg", "data-hmode", async (v) => {
+      const prev = lastStateData?.config?.hibernator_mode || "deep";
       if (lastStateData?.config) lastStateData.config.hibernator_mode = v;
       const r = await saveConf("hibernator_mode", v);
-      if (r && r.ok) showToast(`${t("seg.hib_mode")}: ${v}`);
+      if (r && r.ok) {
+        showToast(`${t("seg.hib_mode")}: ${t(v === "soft" ? "hib.mode_soft" : "hib.mode_deep")}`);
+      } else {
+        if (lastStateData?.config) lastStateData.config.hibernator_mode = prev;
+        setActiveSeg("hib-mode-seg", "data-hmode", prev);
+      }
     });
     bindSeg("hib-delay-seg", "data-hd", async (v) => {
       if (lastStateData?.config) lastStateData.config.hibernator_delay_min = Number(v);
@@ -4744,15 +5713,34 @@
     });
     bindSeg("hib-filter-seg", "data-hf", (v) => { hibFilter = v; renderHibApps(); });
     bindSeg("doze-filter-seg", "data-df", (v) => { dozeFilter = v; renderDozeApps(); });
+    const SCROLL_LABEL_KEYS = {
+      snappy: "scroll.crisp",
+      stock: "scroll.stock",
+      silky: "scroll.silky",
+      smooth: "scroll.fluid",
+      long_glide: "scroll.ultra",
+    };
     bindSeg("scroll-seg", "data-sc", async (v) => {
+      const prev = lastStateData?.config?.scroll_mode || "stock";
       if (lastStateData?.config) lastStateData.config.scroll_mode = v;
       const r = await saveConf("scroll_mode", v);
-      if (r && r.ok) showToast(`${t("seg.scroll")}: ${v}`);
+      if (r && r.ok) {
+        showToast(`${t("seg.scroll")}: ${t(SCROLL_LABEL_KEYS[v] || "scroll.stock")}`);
+      } else {
+        if (lastStateData?.config) lastStateData.config.scroll_mode = prev;
+        setActiveSeg("scroll-seg", "data-sc", prev);
+      }
     });
     bindSeg("touch-seg", "data-tc", async (v) => {
+      const prev = lastStateData?.config?.touch_slop_mode || "stock";
       if (lastStateData?.config) lastStateData.config.touch_slop_mode = v;
       const r = await saveConf("touch_slop_mode", v);
-      if (r && r.ok) showToast(`${t("seg.touch")}: ${v}`);
+      if (r && r.ok) {
+        showToast(`${t("seg.touch")}: ${t(v === "responsive" ? "sys.touch_resp" : "sys.touch_stock")}`);
+      } else {
+        if (lastStateData?.config) lastStateData.config.touch_slop_mode = prev;
+        setActiveSeg("touch-seg", "data-tc", prev);
+      }
     });
     bindSeg("anim-seg", "data-an", async (v) => {
       const norm = normAnimScale(v);
@@ -5093,7 +6081,35 @@
     });
     $("btn-close-stor-app")?.addEventListener("click", () => $("modal-stor-app")?.classList.add("hidden"));
     $("btn-close-guard-app")?.addEventListener("click", () => $("modal-guard-app")?.classList.add("hidden"));
-    ["settings-modal", "bypass-modal", "app-modal", "fx-modal", "modal-stor-app", "modal-guard-app"].forEach((id) => {
+    $("btn-close-upd-cl")?.addEventListener("click", () => $("update-changelog-modal")?.classList.add("hidden"));
+    $("btn-upd-cl-close")?.addEventListener("click", () => $("update-changelog-modal")?.classList.add("hidden"));
+    $("btn-upd-cl-go")?.addEventListener("click", () => openUpdateActionModal());
+    $("btn-close-upd-act")?.addEventListener("click", () => $("update-action-modal")?.classList.add("hidden"));
+    $("btn-upd-info")?.addEventListener("click", () => openUpdateChangelogModal());
+    $("btn-upd-action")?.addEventListener("click", () => openUpdateActionModal());
+    $("btn-upd-dismiss")?.addEventListener("click", () => {
+      if (latestUpdateInfo) setDismissedUpdateVc(latestUpdateInfo.versionCode);
+      $("update-banner")?.classList.add("hidden");
+    });
+    ["btn-upd-download", "btn-upd-release"].forEach((id) => {
+      $(id)?.addEventListener("click", function (e) {
+        const href = this.getAttribute("href") || "";
+        if (HAS_NATIVE && typeof window.FlowNative.openUrl === "function" && href.startsWith("https://")) {
+          e.preventDefault();
+          openExternalUrlCompat(href);
+        }
+      });
+    });
+    if ($("chk-auto-update")) {
+      $("chk-auto-update").checked = isAutoUpdateEnabled();
+      $("chk-auto-update").addEventListener("change", function () {
+        const on = !!this.checked;
+        setAutoUpdateEnabled(on);
+        showToast(t(on ? "toast.auto_upd_on" : "toast.auto_upd_off"));
+      });
+    }
+    $("btn-check-update")?.addEventListener("click", () => checkAppUpdate(true));
+    ["settings-modal", "bypass-modal", "app-modal", "fx-modal", "modal-stor-app", "modal-guard-app", "update-changelog-modal", "update-action-modal"].forEach((id) => {
       $(id)?.addEventListener("click", function (e) {
         if (e.target === this) {
           if (id === "fx-modal" && fxOpInFlight) return;
@@ -5184,7 +6200,7 @@
     });
     $("btn-copy-diag")?.addEventListener("click", async () => {
       const payload = JSON.stringify({
-        version: lastStateData?.version || "v2.5.8",
+        version: lastStateData?.version || APP_VERSION_STR,
         device: lastStateData?.device,
         sdk: lastStateData?.sdk_int,
         kernel: lastStateData?.kernel_version,
@@ -5197,6 +6213,34 @@
       }, null, 2);
       const ok = await copyTextCompat(payload);
       showToast(t(ok ? "toast.diag_copied" : "toast.copy_fail"));
+    });
+
+    let exportLogInFlight = false;
+    $("btn-export-log")?.addEventListener("click", async function () {
+      if (exportLogInFlight) return;
+      exportLogInFlight = true;
+      this.disabled = true;
+      this.textContent = t("set.exporting_log");
+      try {
+        const r = await ctl("export_error_log");
+        const box = $("diag-log-result");
+        if (box) {
+          box.className = "result-banner " + (r && r.ok ? "ok" : "err");
+          box.innerHTML = (r && r.ok)
+            ? t("diag.log_saved", {
+                path: escHtml(r.path || ""),
+                sz: fmtBytes(r.bytes || 0),
+                dm: Number(r.dmesg_lines || 0),
+                lc: Number(r.logcat_lines || 0),
+              })
+            : escHtml(t("diag.log_err", { err: r?.err || "unknown" }));
+        }
+        showToast(t(r && r.ok ? "toast.log_exported" : "toast.log_export_fail"));
+      } finally {
+        this.disabled = false;
+        this.textContent = t("set.export_log");
+        exportLogInFlight = false;
+      }
     });
 
     window.addEventListener("resize", () => requestAnimationFrame(drawChart));
@@ -5230,6 +6274,7 @@
     }
     if (!alive || document.hidden) return;
     const intervalMs = HAS_NATIVE ? 1000 : 2000;
+    clearTimeout(liveTimer);
     liveTimer = setTimeout(liveTick, intervalMs);
   }
 
@@ -5245,7 +6290,7 @@
   }
 
   window.addEventListener("pageshow", (e) => {
-    if (!document.hidden) onAppForegrounded();
+    if (e.persisted && !document.hidden) onAppForegrounded();
   });
 
   document.addEventListener("visibilitychange", () => {
@@ -5310,6 +6355,7 @@
     }
 
     liveTick();
+    setTimeout(() => { if (alive) checkAppUpdate(false); }, 600);
   }
 
   init();

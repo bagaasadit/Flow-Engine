@@ -1,4 +1,4 @@
-package com.flow.monitor.ui;
+package com.flow.app;
 
 import android.service.quicksettings.Tile;
 import org.json.JSONObject;

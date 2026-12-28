@@ -1,4 +1,4 @@
-package com.flow.monitor.ui;
+package com.flow.app;
 
 import android.app.Activity;
 import android.content.Context;
@@ -38,7 +38,7 @@ public class HibernateShortcutActivity extends Activity {
                 EXEC.execute(new Runnable() {
                     @Override
                     public void run() {
-                        String msg = "Flow: Service offline";
+                        String msg = "Service offline";
                         try {
                             String raw = FlowIpcClient.request(appCtx, "POST", "/api/hib/now", "{\"mode\":\"auto\"}");
                             JSONObject obj = new JSONObject(raw);
@@ -46,11 +46,11 @@ public class HibernateShortcutActivity extends Activity {
                                 int hib = obj.optInt("hibernated", 0);
                                 int total = obj.optInt("total_listed", 0);
                                 if (total <= 0) {
-                                    msg = "Flow: No apps in Hibernator list";
+                                    msg = "No apps selected";
                                 } else if (hib > 0) {
-                                    msg = "Flow: Hibernated " + hib + " app(s)";
+                                    msg = "Hibernated " + hib + (hib == 1 ? " app" : " apps");
                                 } else {
-                                    msg = "Flow: All listed apps idle";
+                                    msg = "All selected apps are idle";
                                 }
                             }
                         } catch (Exception ignored) {
@@ -62,7 +62,7 @@ public class HibernateShortcutActivity extends Activity {
                 });
             } catch (Throwable t) {
                 BUSY.set(false);
-                toast(appCtx, "Flow: Hibernator failed");
+                toast(appCtx, "Hibernation failed");
             }
         }
         finish();

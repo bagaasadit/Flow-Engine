@@ -1,8 +1,8 @@
 id=flow_engine
 name=Flow Engine
-version=v2.5.8
-versionCode=258
+version=v2.5.9
+versionCode=259
 author=bagaasadit
-description=Native root engine for intelligent battery, thermal, performance, and system governance on Android.
+description=Native root module for battery, charging, performance, storage, and system controls on Android.
 updateJson=https://raw.githubusercontent.com/bagaasadit/Flow-Engine/main/update.json
 webuiIcon=webroot/icon.png

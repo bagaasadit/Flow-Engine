@@ -35,18 +35,12 @@ INCLUDE_PATHS = [
     "bin/flow_notify.dex",
     "config/default.conf",
     "config/adblock_base.hosts",
-    "config/gamelist_default.txt",
-    "system/product/overlay/FlowScrollLongGlide.apk",
-    "system/product/overlay/FlowScrollSmooth.apk",
-    "system/product/overlay/FlowScrollSilky.apk",
-    "system/product/overlay/FlowScrollSnappy.apk",
-    "system/product/overlay/FlowTouchResponsive.apk",
     "webroot/index.html",
     "webroot/style.css",
     "webroot/i18n.js",
     "webroot/app.js",
     "webroot/icon.png",
-    "app/FlowEngine.apk",
+    "app/Flow.apk",
 ]
 
 
@@ -76,10 +70,11 @@ def verify_version_parity(ver: str, ver_name: str, ver_code: str):
 
     checks = [
         ("customize.sh", [f"Flow Engine {ver}"]),
+        ("service.sh", [f"TARGET_VC={ver_code}"]),
         ("app_src/AndroidManifest.xml", [f'android:versionCode="{ver_code}"', f'android:versionName="{ver_name}"']),
         ("src/flow_engined.c", [f'#define FLOW_ENGINE_VERSION "{ver}"']),
         ("bin/flow_ctl.sh", [f'"version": "{ver}"']),
-        ("webroot/app.js", [f'"{ver}"']),
+        ("webroot/app.js", [f'const APP_VERSION_STR = "{ver}";', f"const APP_VERSION_CODE = {ver_code};"]),
         ("webroot/index.html", [f">{ver}<"]),
     ]
     for rel, needles in checks:
@@ -126,7 +121,7 @@ def main():
         check=True,
     )
 
-    print("[2/6] Compiling Java notification & metadata helpers (flow_notify.dex)...")
+    print("[2/6] Compiling Java helpers (flow_notify.dex: FlowNotify, FlowAppMeta, FlowOverlay)...")
     tmp_j = os.path.join(ROOT, ".tmp_java_build")
     shutil.rmtree(tmp_j, ignore_errors=True)
     os.makedirs(tmp_j, exist_ok=True)
@@ -138,6 +133,7 @@ def main():
                 tmp_j,
                 os.path.join(ROOT, "src", "FlowNotify.java"),
                 os.path.join(ROOT, "src", "FlowAppMeta.java"),
+                os.path.join(ROOT, "src", "FlowOverlay.java"),
             ],
             check=True,
         )
@@ -153,11 +149,13 @@ def main():
     finally:
         shutil.rmtree(tmp_j, ignore_errors=True)
 
-    print("[3/6] Building Zero-Root Companion APK (app/FlowEngine.apk)...")
+    print("[3/6] Building Zero-Root Companion APK (app/Flow.apk)...")
     subprocess.run([sys.executable, os.path.join(ROOT, "tools", "build_app.py")], check=True)
 
     print("[4/6] Verifying module files & shell scripts with sh -n...")
     for rel in INCLUDE_PATHS:
+        if rel.startswith("system/") or rel.startswith("product/"):
+            raise RuntimeError(f"Banking-safety guard: forbidden /system or /product entry in module ZIP: {rel}")
         full = os.path.join(ROOT, rel)
         if not os.path.exists(full):
             raise FileNotFoundError(f"Missing required module file: {full}")

@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Flow Engine</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Flow</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,11 +12,11 @@
     <div class="topbar-inner">
       <div class="brand">
         <div class="brand-mark">
-          <img src="icon.png" class="brand-logo" alt="Flow Engine">
+          <img src="icon.png" class="brand-logo" alt="Flow">
         </div>
         <div class="brand-meta">
-          <div class="brand-title">Flow Engine <span class="ver-pill">v2.5.8</span></div>
-          <div class="brand-sub"><span class="live-dot"></span><span id="top-subtitle" class="tnum" data-i18n="topbar.sub_loading">Flow Ecosystem • Loading...</span></div>
+          <div class="brand-title">Flow <span class="ver-pill">v2.5.9</span></div>
+          <div class="brand-sub"><span class="live-dot"></span><span id="top-subtitle" class="tnum" data-i18n="topbar.sub_loading">Loading...</span></div>
         </div>
       </div>
       <div class="top-actions">
@@ -34,18 +34,40 @@
   </header>
 
   <main class="content">
+    <!-- Non-Intrusive In-App Update Banner (Nuvio-style, hidden until update available) -->
+    <div class="update-banner hidden" id="update-banner" role="status" aria-live="polite">
+      <div class="upd-left">
+        <span class="upd-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13v8"/><path d="m8 17 4 4 4-4"/><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/></svg>
+        </span>
+        <div class="upd-txt">
+          <strong class="tnum" id="upd-banner-ver">v0.0.0</strong>
+          <span class="upd-dot" aria-hidden="true">•</span>
+          <span data-i18n="upd.avail">Update available</span>
+        </div>
+      </div>
+      <div class="upd-actions">
+        <button type="button" class="upd-ico-btn" id="btn-upd-info" data-i18n-title="upd.changelog_title" aria-label="What's New" title="What's New">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+        </button>
+        <button type="button" class="upd-cta-btn" id="btn-upd-action" data-i18n="upd.btn_update">Update</button>
+        <button type="button" class="upd-ico-btn" id="btn-upd-dismiss" data-i18n-title="upd.dismiss_title" aria-label="Dismiss" title="Dismiss">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+    </div>
+
     <!-- TAB 1: OVERVIEW -->
     <section class="tab-page active" id="page-home">
       <div class="hero-card">
         <div class="hero-top">
           <div class="hero-left">
             <div class="hero-badges">
-              <span class="pill ok" id="hero-kernel-badge" data-i18n="hero.eco">Flow Ecosystem</span>
-              <span class="pill accent" id="hero-ver-badge">v2.5.8</span>
+              <span class="pill ok" id="hero-kernel-badge" data-i18n="hero.eco">Flow</span>
               <span class="pill accent hidden" id="hero-mode-pill">--</span>
             </div>
             <h2 class="hero-kver" id="hero-kver" data-i18n="hero.detecting_kernel">Detecting kernel...</h2>
-            <p class="hero-desc" id="hero-daemon-desc" data-i18n="hero.connecting_daemon">Connecting to Flow daemon...</p>
+            <p class="hero-desc hidden" id="hero-daemon-desc" data-i18n="hero.connecting_daemon">Connecting to service...</p>
           </div>
           <div class="hero-soc">
             <div class="hero-soc-val tnum" id="hero-soc-val">--%</div>
@@ -75,15 +97,6 @@
             </div>
           </div>
         </div>
-
-        <button class="checks-trigger" id="btn-checks" type="button">
-          <span data-i18n="checks.title">Ecosystem Integrity Checks</span>
-          <span class="checks-right">
-            <span class="checks-badge tnum" id="checks-summary">--</span>
-            <svg class="chev" id="checks-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-          </span>
-        </button>
-        <div class="health-grid hidden" id="checks-grid"></div>
       </div>
 
       <!-- Realtime CPU Load Monitor Card (Overview only) -->
@@ -106,14 +119,14 @@
       <div class="bento-grid">
         <div class="bento-tile tile-hib" id="tile-hib" role="button" tabindex="0">
           <div class="bento-top">
-            <button class="bento-ico-btn" id="btn-toggle-hib" type="button" data-i18n-title="hib.title" aria-label="Toggle Hibernator" title="Flow Hibernator">
+            <button class="bento-ico-btn" id="btn-toggle-hib" type="button" data-i18n-title="hib.title" aria-label="Toggle Hibernator" title="Hibernator">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
             </button>
             <span class="state-badge" id="badge-hib" data-i18n="tile.off">Off</span>
           </div>
           <div class="bento-body-meta">
             <div class="bento-title-row">
-              <span class="bento-title" data-i18n="hib.title">Flow Hibernator</span>
+              <span class="bento-title" data-i18n="hib.title">Hibernator</span>
               <svg class="tile-chev-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
             <div class="bento-sub" id="sub-hib">--</div>
@@ -222,11 +235,17 @@
             <div class="tel-temp-box"><span data-i18n="therm.cpu">CPU</span><strong class="tnum" id="tel-tcpu">--°C</strong></div>
             <div class="tel-temp-box"><span data-i18n="therm.skin">Skin</span><strong class="tnum" id="tel-tskin">--°C</strong></div>
           </div>
+          <div class="tel-scrub-readout tnum" id="tel-scrub-readout">
+            <span class="tel-scrub-hint" data-i18n="tel.scrub_hint">Tap or drag chart to inspect</span>
+          </div>
           <div class="tel-chart-wrap"><canvas id="tel-chart"></canvas></div>
-          <div class="tel-legend" id="tel-legend">
-            <button type="button" class="tel-leg-btn" data-series="ma"><span class="leg-dot leg-cur"></span><span data-i18n="tel.leg_ma">Current (mA)</span></button>
-            <button type="button" class="tel-leg-btn" data-series="w"><span class="leg-dot leg-pwr"></span><span data-i18n="tel.leg_w">Power (W)</span></button>
-            <button type="button" class="tel-leg-btn" data-series="t"><span class="leg-dot leg-tmp"></span><span data-i18n="tel.leg_t">Temp (°C)</span></button>
+          <div class="tel-legend-compact">
+            <span class="tel-leg-it"><span class="leg-dot leg-pwr" id="tel-leg-pri-dot"></span><span id="tel-leg-pri-lbl" data-i18n="tel.leg_w">Power (W)</span></span>
+            <span class="tel-leg-it"><span class="leg-dot leg-tmp"></span><span data-i18n="tel.leg_t">Temp (°C)</span></span>
+          </div>
+          <div class="seg-group" id="tel-metric-seg" style="margin-bottom:8px">
+            <button type="button" class="active" data-tmet="w" data-i18n="tel.leg_w">Power (W)</button>
+            <button type="button" data-tmet="ma" data-i18n="tel.leg_ma">Current (mA)</button>
           </div>
           <div class="seg-group ok" id="tel-win-seg">
             <button type="button" data-win="60">1m</button>
@@ -288,7 +307,7 @@
                 <h3 class="card-title" data-i18n="saver.title">Battery Saver</h3>
                 <span class="pill ok hidden" id="saver-status-pill">--</span>
               </div>
-              <div class="card-sub" data-i18n="saver.hint">Caps peak clocks and pauses idle background scans</div>
+              <div class="card-sub" data-i18n="saver.hint">Limits CPU speed and reduces background activity</div>
             </div>
             <label class="switch"><input type="checkbox" id="chk-saver"><span class="slider"></span></label>
           </div>
@@ -303,7 +322,7 @@
                 <div class="setting-row">
                   <div class="setting-info">
                     <div class="setting-name" data-i18n="saver.doze">Aggressive Doze</div>
-                    <div class="setting-hint" data-i18n="saver.doze_h">Force Deep Doze 3m after screen off</div>
+                    <div class="setting-hint" data-i18n="saver.doze_h">Enter Deep Doze 3 min after screen turns off</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chk-agg-doze"><span class="slider"></span></label>
                 </div>
@@ -314,14 +333,14 @@
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-name" data-i18n="saver.auto">Auto-Enable at Low %</div>
-                <div class="setting-hint" data-i18n="saver.auto_h">Turns Saver on automatically below threshold</div>
+                <div class="setting-hint" data-i18n="saver.auto_h">Turn on Battery Saver below this level</div>
               </div>
               <label class="switch"><input type="checkbox" id="chk-auto-saver"><span class="slider"></span></label>
             </div>
             <div class="collapse-wrap" id="col-auto-saver">
               <div class="collapse-inner">
                 <div class="collapse-box">
-                  <div class="range-hdr"><span data-i18n="saver.thresh">Trigger Threshold</span><strong class="tnum" id="lbl-saver-pct">20%</strong></div>
+                  <div class="range-hdr"><span data-i18n="saver.thresh">Trigger Level</span><strong class="tnum" id="lbl-saver-pct">20%</strong></div>
                   <div class="range-ctrl">
                     <button type="button" class="rng-step-btn" data-rng="rng-saver-pct" data-step="-1" aria-label="Decrease">−</button>
                     <input type="range" id="rng-saver-pct" min="10" max="40" value="20">
@@ -341,7 +360,7 @@
                 <h3 class="card-title" data-i18n="sleep.title">Scheduled Auto-Sleep</h3>
                 <span class="pill accent hidden" id="sleep-status-pill">--</span>
               </div>
-              <div class="card-sub" data-i18n="sleep.hint">Enters Extreme Saver &amp; Deep Doze overnight</div>
+              <div class="card-sub" data-i18n="sleep.hint">Enables Extreme Saver &amp; Deep Doze automatically when unplugged and idle during sleep hours.</div>
             </div>
             <label class="switch"><input type="checkbox" id="chk-sleep"><span class="slider"></span></label>
           </div>
@@ -355,7 +374,7 @@
                 <div class="setting-row">
                   <div class="setting-info">
                     <div class="setting-name" data-i18n="sleep.radios">Pause Wi-Fi &amp; Bluetooth</div>
-                    <div class="setting-hint" data-i18n="sleep.radios_h">Restores radios cleanly when you wake</div>
+                    <div class="setting-hint" data-i18n="sleep.radios_h">Turns Wi-Fi and Bluetooth back on when you wake</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chk-sleep-radios"><span class="slider"></span></label>
                 </div>
@@ -365,13 +384,14 @@
         </div>
       </div>
 
-      <!-- Power Sub 2: Charging -->
+      <!-- Power Sub 2: Charging (4 Functional Cards) -->
       <div class="sub-page" id="pwr-charge">
+        <!-- Card 1: Bypass Charging -->
         <div class="card" id="card-bypass">
           <div class="card-head" style="margin-bottom:4px">
             <div class="setting-info">
               <h3 class="card-title" data-i18n="bypass.title">Bypass Charging</h3>
-              <div class="card-sub" data-i18n="bypass.hint">Powers device directly via USB without charging battery</div>
+              <div class="card-sub" data-i18n="bypass.hint">Use USB power directly without charging the battery</div>
             </div>
             <label class="switch"><input type="checkbox" id="chk-bypass"><span class="slider"></span></label>
           </div>
@@ -380,13 +400,92 @@
             <div><small data-i18n="bypass.status">Status</small><strong id="chg-bypass-state">--</strong></div>
             <div><small data-i18n="bypass.live_i">Battery Current</small><strong id="chg-bypass-ma">-- mA</strong></div>
           </div>
-          <button class="secondary-btn" id="btn-test-bypass" type="button" data-i18n="bypass.test">Test Hardware Bypass Support</button>
+          <button class="secondary-btn" id="btn-test-bypass" type="button" data-i18n="bypass.test">Test Bypass Support</button>
           <div class="result-banner hidden" id="bypass-test-res"></div>
+
+          <div class="card-sub-blocks">
+            <div class="setting-block">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name" data-i18n="chg.unplug">Turn Off on Unplug</div>
+                  <div class="setting-hint" data-i18n="chg.unplug_h">Turn off manual bypass when USB is unplugged</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chk-bypass-autooff" checked><span class="slider"></span></label>
+              </div>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name" data-i18n="chg.notify">Bypass Status Notification</div>
+                  <div class="setting-hint" data-i18n="chg.notify_h">Show ongoing notification while bypass is active</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chk-bypass-notify"><span class="slider"></span></label>
+              </div>
+            </div>
+          </div>
         </div>
 
+        <!-- Card 2: Charge Limit -->
+        <div class="card" id="card-chg-limit">
+          <div class="card-head" style="margin-bottom:4px">
+            <div class="setting-info">
+              <h3 class="card-title" data-i18n="chg.limit">Charge Limit</h3>
+              <div class="card-sub" data-i18n="chg.limit_h">Stop charging at a set limit</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="chk-chg-limit"><span class="slider"></span></label>
+          </div>
+          <div class="collapse-wrap" id="col-chg-limit">
+            <div class="collapse-inner">
+              <div class="collapse-box">
+                <div>
+                  <div class="range-hdr"><span data-i18n="chg.stop_at">Stop Charging At</span><strong class="tnum" id="lbl-lim-stop">80%</strong></div>
+                  <div class="range-ctrl">
+                    <button type="button" class="rng-step-btn" data-rng="rng-lim-stop" data-step="-1" aria-label="Decrease">−</button>
+                    <input type="range" id="rng-lim-stop" min="20" max="99" value="80">
+                    <button type="button" class="rng-step-btn" data-rng="rng-lim-stop" data-step="1" aria-label="Increase">+</button>
+                  </div>
+                </div>
+                <div>
+                  <div class="range-hdr"><span data-i18n="chg.res_at">Resume Below</span><strong class="tnum" id="lbl-lim-res">70%</strong></div>
+                  <div class="range-ctrl">
+                    <button type="button" class="rng-step-btn" data-rng="rng-lim-res" data-step="-1" aria-label="Decrease">−</button>
+                    <input type="range" id="rng-lim-res" min="20" max="99" value="70">
+                    <button type="button" class="rng-step-btn" data-rng="rng-lim-res" data-step="1" aria-label="Increase">+</button>
+                  </div>
+                </div>
+                <button class="secondary-btn" id="btn-full-once" type="button" data-i18n="chg.full_once">Charge to 100% Once</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card-sub-blocks">
+            <div class="setting-block">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name" data-i18n="chg.lim_notif">Charge Limit Notification</div>
+                  <div class="setting-hint" data-i18n="chg.lim_notif_h">Notify when charging stops at the limit</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chk-chg-lim-notif"><span class="slider"></span></label>
+              </div>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name" data-i18n="chg.full_notif">Battery Full Notification (100%)</div>
+                  <div class="setting-hint" data-i18n="chg.full_notif_h">Notify when battery reaches 100%</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chk-chg-full-notif"><span class="slider"></span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 3: Charge Current Limit -->
         <div class="card" id="card-chg-speed">
           <h3 class="card-title" data-i18n="chg.speed_t">Charge Current Limit</h3>
-          <div class="card-sub" id="chg-speed-hint" style="margin-bottom:10px" data-i18n="chg.speed_h">Caps max battery charging current</div>
+          <div class="card-sub" id="chg-speed-hint" style="margin-bottom:10px" data-i18n="chg.speed_h">Limit maximum charging current</div>
           <div class="seg-group" id="chg-speed-seg">
             <button type="button" class="active" data-cma="0" data-i18n="chg.speed_max">Max</button>
             <button type="button" data-cma="4500">4.5A</button>
@@ -395,97 +494,15 @@
           </div>
         </div>
 
-        <div class="card">
-          <h3 class="card-title" style="margin-bottom:6px" data-i18n="chg.safety_t">Limits &amp; Safety</h3>
+        <!-- Card 4: Thermal Safety -->
+        <div class="card" id="card-thermal-safety">
+          <h3 class="card-title" style="margin-bottom:6px" data-i18n="chg.thermal_safety_t">Temperature Limits</h3>
 
           <div class="setting-block">
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-name" data-i18n="chg.auto_byp">Auto-Bypass in Games</div>
-                <div class="setting-hint" data-i18n="chg.auto_byp_h">Enables bypass automatically when gaming on USB</div>
-              </div>
-              <label class="switch"><input type="checkbox" id="chk-auto-bypass"><span class="slider"></span></label>
-            </div>
-          </div>
-
-          <div class="setting-block">
-            <div class="setting-row">
-              <div class="setting-info">
-                <div class="setting-name" data-i18n="chg.notify">Persistent Bypass Indicator</div>
-                <div class="setting-hint" data-i18n="chg.notify_h">Shows pinned status notification while bypass holds</div>
-              </div>
-              <label class="switch"><input type="checkbox" id="chk-bypass-notify"><span class="slider"></span></label>
-            </div>
-          </div>
-
-          <div class="setting-block">
-            <div class="setting-row">
-              <div class="setting-info">
-                <div class="setting-name" data-i18n="chg.full_notif">Full Battery Alert (100%)</div>
-                <div class="setting-hint" data-i18n="chg.full_notif_h">Notifies once battery charging reaches 100%</div>
-              </div>
-              <label class="switch"><input type="checkbox" id="chk-chg-full-notif"><span class="slider"></span></label>
-            </div>
-          </div>
-
-          <div class="setting-block">
-            <div class="setting-row">
-              <div class="setting-info">
-                <div class="setting-name" data-i18n="chg.lim_notif">Charge Limit Reached Alert</div>
-                <div class="setting-hint" data-i18n="chg.lim_notif_h">Notifies when charging stops at your configured limit</div>
-              </div>
-              <label class="switch"><input type="checkbox" id="chk-chg-lim-notif"><span class="slider"></span></label>
-            </div>
-          </div>
-
-          <div class="setting-block">
-            <div class="setting-row">
-              <div class="setting-info">
-                <div class="setting-name" data-i18n="chg.unplug">Auto-Off on Unplug</div>
-                <div class="setting-hint" data-i18n="chg.unplug_h">Disables manual bypass automatically when USB is disconnected</div>
-              </div>
-              <label class="switch"><input type="checkbox" id="chk-bypass-autooff"><span class="slider"></span></label>
-            </div>
-          </div>
-
-          <div class="setting-block">
-            <div class="setting-row">
-              <div class="setting-info">
-                <div class="setting-name" data-i18n="chg.limit">Charge Limit</div>
-                <div class="setting-hint" data-i18n="chg.limit_h">Stop charging at target % to reduce battery wear</div>
-              </div>
-              <label class="switch"><input type="checkbox" id="chk-chg-limit"><span class="slider"></span></label>
-            </div>
-            <div class="collapse-wrap" id="col-chg-limit">
-              <div class="collapse-inner">
-                <div class="collapse-box">
-                  <div>
-                    <div class="range-hdr"><span data-i18n="chg.stop_at">Stop at</span><strong class="tnum" id="lbl-lim-stop">80%</strong></div>
-                    <div class="range-ctrl">
-                      <button type="button" class="rng-step-btn" data-rng="rng-lim-stop" data-step="-1" aria-label="Decrease">−</button>
-                      <input type="range" id="rng-lim-stop" min="20" max="99" value="80">
-                      <button type="button" class="rng-step-btn" data-rng="rng-lim-stop" data-step="1" aria-label="Increase">+</button>
-                    </div>
-                  </div>
-                  <div>
-                    <div class="range-hdr"><span data-i18n="chg.res_at">Resume below</span><strong class="tnum" id="lbl-lim-res">70%</strong></div>
-                    <div class="range-ctrl">
-                      <button type="button" class="rng-step-btn" data-rng="rng-lim-res" data-step="-1" aria-label="Decrease">−</button>
-                      <input type="range" id="rng-lim-res" min="20" max="99" value="70">
-                      <button type="button" class="rng-step-btn" data-rng="rng-lim-res" data-step="1" aria-label="Increase">+</button>
-                    </div>
-                  </div>
-                  <button class="secondary-btn" id="btn-full-once" type="button" data-i18n="chg.full_once">Charge to 100% Once</button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="setting-block">
-            <div class="setting-row">
-              <div class="setting-info">
-                <div class="setting-name" data-i18n="chg.tguard">Thermal Charge Guard</div>
-                <div class="setting-hint" data-i18n="chg.tguard_h">Pauses charging above limit until battery cools 3°C</div>
+                <div class="setting-name" data-i18n="chg.tguard">Charging Temperature Limit</div>
+                <div class="setting-hint" data-i18n="chg.tguard_h">Stop charging above the limit until it cools by 3°C</div>
               </div>
               <label class="switch"><input type="checkbox" id="chk-tguard"><span class="slider"></span></label>
             </div>
@@ -506,8 +523,8 @@
           <div class="setting-block">
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-name" data-i18n="chg.alert">Overheat Alert</div>
-                <div class="setting-hint" data-i18n="chg.alert_h">Warns immediately if battery crosses safe temp</div>
+                <div class="setting-name" data-i18n="chg.alert">High Temperature Alert</div>
+                <div class="setting-hint" data-i18n="chg.alert_h">Notify when battery gets too warm</div>
               </div>
               <label class="switch"><input type="checkbox" id="chk-twarn"><span class="slider"></span></label>
             </div>
@@ -571,9 +588,9 @@
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
             <div class="sort-menu hidden" id="drain-sort-menu">
-              <button type="button" class="sort-opt active" data-dsort="mah" data-i18n="sort.usage">Usage (mAh)</button>
-              <button type="button" class="sort-opt" data-dsort="rate" data-i18n="sort.rate">Drain Rate (%/h)</button>
-              <button type="button" class="sort-opt" data-dsort="time" data-i18n="sort.time">Active Time</button>
+              <button type="button" class="sort-opt active" data-dsort="mah" data-i18n="sort.usage">Usage</button>
+              <button type="button" class="sort-opt" data-dsort="rate" data-i18n="sort.rate">Discharging rate</button>
+              <button type="button" class="sort-opt" data-dsort="time" data-i18n="sort.time">Time</button>
               <button type="button" class="sort-opt" data-dsort="launches" data-i18n="sort.launches">Launches</button>
               <button type="button" class="sort-opt" data-dsort="net" data-i18n="sort.network">Network</button>
             </div>
@@ -592,9 +609,9 @@
           </button>
           <div class="collapse-wrap" id="col-wl">
             <div class="collapse-inner">
-              <div class="wl-group-lbl" data-i18n="wl.hw_title">Kernel Hardware Wakeups</div>
+              <div class="wl-group-lbl" data-i18n="wl.hw_title">Kernel Wakeup Sources</div>
               <div class="detail-list" id="list-hw-wl"></div>
-              <div class="wl-group-lbl" data-i18n="wl.app_title">Partial App Wakelocks</div>
+              <div class="wl-group-lbl" data-i18n="wl.app_title">App Wakelocks</div>
               <div class="detail-list" id="list-partial-wl"></div>
             </div>
           </div>
@@ -627,7 +644,7 @@
           <div class="card-head" style="margin-bottom:4px">
             <div class="setting-info">
               <h3 class="card-title" data-i18n="gb.title">Game Booster</h3>
-              <div class="card-sub" data-i18n="gb.hint">Auto-tunes uclamp, GPU/DDR &amp; background isolation</div>
+              <div class="card-sub" data-i18n="gb.hint">Boost profiles, Do Not Disturb, and render scaling</div>
             </div>
             <label class="switch"><input type="checkbox" id="chk-gb"><span class="slider"></span></label>
           </div>
@@ -640,35 +657,43 @@
                   <button type="button" data-gb="competitive" data-i18n="gb.prof_pro">Pro</button>
                 </div>
                 <div class="mode-desc" id="gb-desc"></div>
+                <div class="setting-row" id="row-gb-auto-bypass">
+                  <div class="setting-info">
+                    <div class="setting-name" data-i18n="chg.auto_byp">Auto-Bypass in Games</div>
+                    <div class="setting-hint" id="gb-auto-bypass-hint" data-i18n="chg.auto_byp_h">Use bypass charging automatically while gaming on USB</div>
+                    <div class="setting-hint upd-warn-hint hidden" id="gb-auto-bypass-unavail" data-i18n="gb.auto_byp_unavail">Bypass charging is not supported on this device</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chk-auto-bypass"><span class="slider"></span></label>
+                </div>
                 <div class="setting-row">
                   <div class="setting-info">
                     <div class="setting-name" data-i18n="gb.dnd">Auto Do Not Disturb</div>
-                    <div class="setting-hint" data-i18n="gb.dnd_h">Mutes interruptions while a listed game is foreground</div>
+                    <div class="setting-hint" data-i18n="gb.dnd_h">Silence notifications while gaming</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chk-gb-dnd"><span class="slider"></span></label>
                 </div>
                 <div class="setting-row">
                   <div class="setting-info">
                     <div class="setting-name" data-i18n="gb.bright">Lock Auto-Brightness</div>
-                    <div class="setting-hint" data-i18n="gb.bright_h">Prevents accidental dimming while holding landscape</div>
+                    <div class="setting-hint" data-i18n="gb.bright_h">Stop brightness from dimming while gaming</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chk-gb-bright"><span class="slider"></span></label>
                 </div>
                 <div class="setting-row">
                   <div class="setting-info">
-                    <div class="setting-name" data-i18n="gb.net_t">Gaming Network Low-Latency</div>
-                    <div class="setting-hint" data-i18n="gb.net_h">Prioritizes game packets (DSCP EF), tunes fq_codel &amp; pins net IRQs</div>
+                    <div class="setting-name" data-i18n="gb.net_t">Low-Latency Network</div>
+                    <div class="setting-hint" data-i18n="gb.net_h">Prioritize game traffic and reduce network lag</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chk-gb-net"><span class="slider"></span></label>
                 </div>
                 <div class="setting-row">
                   <div class="setting-info">
-                    <div class="setting-name" data-i18n="gb.therm_t">Thermal Unlock (Cooler Mode)</div>
-                    <div class="setting-hint" data-i18n="gb.therm_h">Pauses thermal engine while gaming to sustain clocks; hardware cooler recommended</div>
+                    <div class="setting-name" data-i18n="gb.therm_t">Thermal Unlock</div>
+                    <div class="setting-hint" data-i18n="gb.therm_h">Pause thermal throttling while gaming (cooler recommended)</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chk-gb-thermal"><span class="slider"></span></label>
                 </div>
-                <div class="warn-banner hidden" id="gb-therm-warn" data-i18n="gb.therm_warn">Hard failsafe active: auto-restores thermal daemon at 45°C battery, 54°C skin, or 42°C normal charging.</div>
+                <div class="warn-banner hidden" id="gb-therm-warn" data-i18n="gb.therm_warn">Safety limit active: restores thermal control at 45°C battery, 54°C device, or 42°C while charging.</div>
               </div>
             </div>
           </div>
@@ -687,7 +712,7 @@
           </div>
           <div class="search-wrap">
             <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <input type="search" class="search-input" id="gb-search" data-i18n-ph="gb.search_ph" placeholder="Search games or packages...">
+            <input type="search" class="search-input" id="gb-search" data-i18n-ph="gb.search_ph" placeholder="Search app name or package...">
           </div>
           <div class="mode-desc" id="gb-scale-note" style="margin:0 0 8px" data-i18n="gb.scale_note">Restart the game after changing resolution scaling. Some Unity games may slightly crop or zoom; keep 1.0x if that occurs.</div>
           <div class="detail-list" id="gb-games-list"></div>
@@ -812,8 +837,8 @@
         <div class="card">
           <div class="card-head" style="margin-bottom:4px">
             <div class="setting-info">
-              <h3 class="card-title" data-i18n="hib.title">Flow Hibernator</h3>
-              <div class="card-sub" data-i18n="hib.hint">Stops idle background wakeups after screen off</div>
+              <h3 class="card-title" data-i18n="hib.title">Hibernator</h3>
+              <div class="card-sub" data-i18n="hib.hint">Auto-hibernate listed background apps after screen off</div>
             </div>
             <label class="switch"><input type="checkbox" id="chk-hib"><span class="slider"></span></label>
           </div>
@@ -869,7 +894,7 @@
           </div>
           <div class="search-wrap">
             <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <input type="search" class="search-input" id="hib-search" data-i18n-ph="hib.search_ph" placeholder="Search apps...">
+            <input type="search" class="search-input" id="hib-search" data-i18n-ph="hib.search_ph" placeholder="Search apps to hibernate...">
           </div>
           <div class="detail-list" id="hib-apps-list"></div>
         </div>
@@ -903,8 +928,8 @@
 
           <div class="setting-block setting-col" id="row-scroll-rro">
             <div>
-              <div class="setting-name" data-i18n="twk.scroll">Scroll Physics (RRO)</div>
-              <div class="setting-hint" id="sys-scroll-desc" data-i18n="twk.scroll_h">Adjusts fling glide inertia via overlay</div>
+              <div class="setting-name" data-i18n="twk.scroll">Scroll Feel</div>
+              <div class="setting-hint" id="sys-scroll-desc" data-i18n="twk.scroll_h">Adjusts how far lists glide when scrolled</div>
             </div>
             <div class="seg-group" id="scroll-seg">
               <button type="button" data-sc="snappy" data-i18n="scroll.crisp">Crisp</button>
@@ -917,8 +942,8 @@
 
           <div class="setting-block setting-col" id="row-touch-rro">
             <div>
-              <div class="setting-name" data-i18n="twk.touch">Touch Sensitivity (Slop)</div>
-              <div class="setting-hint" data-i18n="twk.touch_h">Drag distance before scrolling starts</div>
+              <div class="setting-name" data-i18n="twk.touch">Touch Sensitivity</div>
+              <div class="setting-hint" data-i18n="twk.touch_h">Minimum drag distance before scrolling starts</div>
             </div>
             <div class="seg-group" id="touch-seg">
               <button type="button" data-tc="stock" data-i18n="sys.touch_stock">Stock (6dp)</button>
@@ -952,7 +977,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-name" data-i18n="twk.mob">Disable Mobile Data Always On</div>
-                <div class="setting-hint" data-i18n="twk.mob_h">Keeps cellular radio idle on Wi-Fi</div>
+                <div class="setting-hint" data-i18n="twk.mob_h">Keep mobile radio idle on Wi-Fi</div>
               </div>
               <label class="switch"><input type="checkbox" id="chk-mob-off"><span class="slider"></span></label>
             </div>
@@ -962,7 +987,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-name" data-i18n="twk.blur">Disable Window Blurs</div>
-                <div class="setting-hint" data-i18n="twk.blur_h">Reduces GPU composition load in UI</div>
+                <div class="setting-hint" data-i18n="twk.blur_h">Reduce GPU blur effects in UI</div>
               </div>
               <label class="switch"><input type="checkbox" id="chk-blur-off"><span class="slider"></span></label>
             </div>
@@ -971,8 +996,8 @@
           <div class="setting-block">
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-name" data-i18n="twk.bgr">Auto-Restrict Abusive Background</div>
-                <div class="setting-hint" data-i18n="twk.bgr_h">Caps apps with excessive background battery drain</div>
+                <div class="setting-name" data-i18n="twk.bgr">Auto-Restrict Background Apps</div>
+                <div class="setting-hint" data-i18n="twk.bgr_h">Limit apps with high background battery use</div>
               </div>
               <label class="switch"><input type="checkbox" id="chk-bgr"><span class="slider"></span></label>
             </div>
@@ -982,7 +1007,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-name" data-i18n="twk.freezer">Cached App Freezer</div>
-                <div class="setting-hint" data-i18n="twk.freezer_h">Freezes idle cached apps with 0% CPU</div>
+                <div class="setting-hint" data-i18n="twk.freezer_h">Freeze idle cached apps (0% CPU)</div>
               </div>
               <label class="switch"><input type="checkbox" id="chk-freezer"><span class="slider"></span></label>
             </div>
@@ -990,14 +1015,14 @@
         </div>
 
         <div class="card">
-          <h3 class="card-title" data-i18n="maint.title">1-Tap Maintenance</h3>
-          <div class="card-sub" style="margin-bottom:10px" data-i18n="maint.hint">Runs ART speed-profile compile and storage TRIM</div>
+          <h3 class="card-title" data-i18n="maint.title">Maintenance</h3>
+          <div class="card-sub" style="margin-bottom:10px" data-i18n="maint.hint">Optimize apps and trim unused storage</div>
           <button class="primary-btn" id="btn-maint" type="button" data-i18n="maint.btn">Run Maintenance</button>
           <div class="result-banner hidden" id="maint-res"></div>
           <div class="setting-row" id="row-f2fs-gc" style="border-top:1px solid var(--border);margin-top:12px;padding-top:10px">
             <div class="setting-info">
-              <div class="setting-name" data-i18n="maint.f2fs_t">Auto F2FS Smart GC (Idle Charging)</div>
-              <div class="setting-hint" data-i18n="maint.f2fs_h">Runs bounded F2FS defragmentation daily when screen off, charging &amp; cool</div>
+              <div class="setting-name" data-i18n="maint.f2fs_t">Auto F2FS Cleanup (While Charging)</div>
+              <div class="setting-hint" data-i18n="maint.f2fs_h">Runs daily when screen is off, charging, and cool</div>
             </div>
             <label class="switch"><input type="checkbox" id="chk-f2fs-idle-gc"><span class="slider"></span></label>
           </div>
@@ -1013,23 +1038,42 @@
                 <h3 class="card-title" data-i18n="guard.adb_t">System Adblock</h3>
                 <span class="pill accent" id="adb-status-pill" data-i18n="guard.off">Off</span>
               </div>
-              <div class="card-sub" data-i18n="guard.adb_h">Blocks ads and trackers system-wide via hosts mount</div>
+              <div class="card-sub" data-i18n="guard.adb_h">Block ads and trackers via Private DNS or local hosts</div>
             </div>
             <label class="switch"><input type="checkbox" id="chk-adblock"><span class="slider"></span></label>
           </div>
-          <div class="guard-meta-row tnum">
-            <span id="adb-domains">--</span>
-            <span id="adb-updated">--</span>
+          <div class="seg-group" id="adb-mode-seg" style="margin-top:8px">
+            <button type="button" class="active" data-adbmode="dns" data-i18n="guard.adb_mode_dns">Private DNS</button>
+            <button type="button" data-adbmode="hosts" data-i18n="guard.adb_mode_hosts">Local Hosts</button>
           </div>
-          <div style="display:flex;gap:8px;margin-top:10px">
-            <button type="button" class="secondary-btn" id="btn-adb-update" style="flex:1" data-i18n="guard.adb_upd">Update Hosts List</button>
-          </div>
-          <div class="guard-wl-wrap">
-            <div class="guard-wl-inp-row">
-              <input type="text" class="cx-input" id="inp-adb-wl" data-i18n-ph="guard.adb_wl_ph" placeholder="Whitelist domain (e.g. ads.example.com)">
-              <button type="button" class="chip-btn on-ok" id="btn-adb-wl-add" data-i18n="guard.add">Add</button>
+          <div id="adb-dns-pane" class="adb-pane">
+            <div class="seg-group" id="adb-dns-preset-seg">
+              <button type="button" class="active" data-dnshost="dns.adguard-dns.com">AdGuard</button>
+              <button type="button" data-dnshost="adblock.dns.mullvad.net">Mullvad</button>
+              <button type="button" data-dnshost="p2.freedns.controld.com">ControlD</button>
+              <button type="button" data-dnshost="custom" data-i18n="common.custom">Custom</button>
             </div>
-            <div class="guard-wl-chips" id="adb-wl-chips"></div>
+            <div class="adb-dns-info tnum" id="adb-dns-info">--</div>
+            <div class="guard-wl-inp-row hidden" id="adb-dns-custom-row">
+              <input type="text" class="cx-input" id="inp-adb-dns" data-i18n-ph="guard.adb_dns_ph" placeholder="Custom hostname (e.g. dns.adguard-dns.com)" autocapitalize="off" autocomplete="off" spellcheck="false">
+              <button type="button" class="chip-btn on-ok" id="btn-adb-dns-save" data-i18n="cx.save">Save</button>
+            </div>
+          </div>
+          <div id="adb-hosts-pane" class="adb-pane hidden">
+            <div class="guard-meta-row tnum">
+              <span id="adb-domains">--</span>
+              <span id="adb-updated">--</span>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:10px">
+              <button type="button" class="secondary-btn" id="btn-adb-update" style="flex:1" data-i18n="guard.adb_upd">Update Hosts List</button>
+            </div>
+            <div class="guard-wl-wrap">
+              <div class="guard-wl-inp-row">
+                <input type="text" class="cx-input" id="inp-adb-wl" data-i18n-ph="guard.adb_wl_ph" placeholder="Whitelist domain (e.g. ads.example.com)">
+                <button type="button" class="chip-btn on-ok" id="btn-adb-wl-add" data-i18n="guard.add">Add</button>
+              </div>
+              <div class="guard-wl-chips" id="adb-wl-chips"></div>
+            </div>
           </div>
         </div>
 
@@ -1040,7 +1084,7 @@
                 <h3 class="card-title" data-i18n="guard.fw_t">Per-App Firewall</h3>
                 <span class="pill accent" id="fw-status-pill" data-i18n="guard.off">Off</span>
               </div>
-              <div class="card-sub" data-i18n="guard.fw_h">Blocks Wi-Fi and Mobile Data per app without using a VPN slot</div>
+              <div class="card-sub" data-i18n="guard.fw_h">Block Wi-Fi and mobile data per app (no VPN)</div>
             </div>
             <label class="switch"><input type="checkbox" id="chk-firewall"><span class="slider"></span></label>
           </div>
@@ -1065,7 +1109,7 @@
           <div class="card-head" style="margin-bottom:6px">
             <div>
               <h3 class="card-title" data-i18n="guard.ac_t">App Control</h3>
-              <div class="card-sub" data-i18n="guard.ac_h">Manage auto-start receivers, AppOps permissions &amp; safe debloat</div>
+              <div class="card-sub" data-i18n="guard.ac_h">Manage auto-start, permissions, and app state</div>
             </div>
           </div>
           <div class="guard-list-bar">
@@ -1137,16 +1181,28 @@
         <div class="result-banner hidden" id="backup-result"></div>
       </div>
       <div class="sheet-sec">
+        <div class="sheet-lbl" data-i18n="set.updates">App &amp; Module Updates</div>
+        <div class="setting-row" style="margin-bottom:10px">
+          <div class="setting-info">
+            <div class="setting-name" data-i18n="set.auto_upd">Auto-Check Updates</div>
+            <div class="setting-hint" data-i18n="set.auto_upd_h">Checks GitHub once on open (12h cache, silent offline)</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="chk-auto-update" checked><span class="slider"></span></label>
+        </div>
+        <button class="secondary-btn" id="btn-check-update" type="button" data-i18n="set.check_upd">Check for Updates</button>
+        <div class="result-banner hidden" id="upd-check-status"></div>
+      </div>
+      <div class="sheet-sec">
         <div class="sheet-lbl" data-i18n="set.about">Device &amp; Module Info</div>
         <div class="about-grid tnum">
           <div class="about-kv"><small data-i18n="ab.device">DEVICE</small><strong id="ab-device">--</strong></div>
           <div class="about-kv"><small data-i18n="ab.android">ANDROID</small><strong id="ab-android">--</strong></div>
           <div class="about-kv"><small data-i18n="ab.kernel">KERNEL</small><strong id="ab-kernel">--</strong></div>
-          <div class="about-kv"><small data-i18n="ab.bypass_hw">BYPASS HW</small><strong id="ab-bypass">--</strong></div>
-          <div class="about-kv"><small data-i18n="ab.ver">VERSION</small><strong id="ab-ver">v2.5.8</strong></div>
-          <div class="about-kv"><small data-i18n="ab.daemon">DAEMON</small><strong id="ab-daemon">--</strong></div>
-          <div class="about-kv"><small data-i18n="ab.transport">TRANSPORT</small><strong id="ab-root">--</strong></div>
-          <div class="about-kv"><small data-i18n="ab.ota">OTA SOURCE</small><strong id="ab-ota" data-i18n="ab.ota_val">GitHub Releases</strong></div>
+          <div class="about-kv"><small data-i18n="ab.bypass_hw">BYPASS</small><strong id="ab-bypass">--</strong></div>
+          <div class="about-kv"><small data-i18n="ab.ver">VERSION</small><strong id="ab-ver">v2.5.9</strong></div>
+          <div class="about-kv"><small data-i18n="ab.daemon">SERVICE</small><strong id="ab-daemon">--</strong></div>
+          <div class="about-kv"><small data-i18n="ab.transport">CONNECTION</small><strong id="ab-root">--</strong></div>
+          <div class="about-kv"><small data-i18n="ab.ota">UPDATES</small><strong id="ab-ota" data-i18n="ab.ota_val">GitHub Releases</strong></div>
         </div>
         <div class="about-links">
           <a class="about-link" href="https://github.com/bagaasadit" target="_blank" rel="noopener noreferrer">
@@ -1158,7 +1214,11 @@
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </a>
         </div>
-        <button class="secondary-btn" id="btn-copy-diag" type="button" style="margin-top:8px" data-i18n="set.copy_diag">Copy Diagnostics</button>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+          <button class="secondary-btn" id="btn-copy-diag" type="button" data-i18n="set.copy_diag">Copy Diagnostics</button>
+          <button class="secondary-btn" id="btn-export-log" type="button" data-i18n="set.export_log">Export Error Log</button>
+        </div>
+        <div class="result-banner hidden" id="diag-log-result"></div>
       </div>
     </div>
   </div>
@@ -1167,7 +1227,7 @@
   <div class="modal-backdrop hidden" id="bypass-modal">
     <div class="modal-card">
       <div class="modal-head">
-        <strong data-i18n="bp_m.title">True Hardware Bypass</strong>
+        <strong data-i18n="bp_m.title">How Bypass Charging Works</strong>
         <button class="icon-btn" id="btn-close-bypass" type="button" data-i18n-title="common.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
       <div class="sheet-sec">
@@ -1444,24 +1504,24 @@
         </div>
       </div>
 
-      <!-- Storage Pane 3: Smart Cleaner (5 SD Maid SE Engines + Scheduler) -->
+      <!-- Storage Pane 3: Storage Cleaner (5 Engines + Scheduler) -->
       <div class="hidden" id="stor-pane-clean">
         <div class="card">
           <div class="card-head" style="margin-bottom:8px">
             <div>
-              <h3 class="card-title" data-i18n="cln.title">Smart Cleaner</h3>
+              <h3 class="card-title" data-i18n="cln.title">Storage Cleaner</h3>
               <div class="card-sub tnum" id="cln-last-sub">--</div>
             </div>
             <span class="pill ok tnum" id="cln-tot-val">--</span>
           </div>
           <div style="display:flex;gap:8px;margin-bottom:10px">
             <button type="button" class="secondary-btn" id="btn-cln-scan" style="flex:1" data-i18n="cln.scan">Scan Now</button>
-            <button type="button" class="primary-btn" id="btn-cln-safe" style="flex:1.4" data-i18n="cln.clean_safe">Clean Safe Junk</button>
+            <button type="button" class="primary-btn" id="btn-cln-safe" style="flex:1.4" data-i18n="cln.clean_safe">Clean Junk</button>
           </div>
           <div class="setting-row" style="border-top:1px solid var(--border);padding-top:10px">
             <div class="setting-info">
-              <div class="setting-name" data-i18n="cln.sched_t">Scheduled Auto-Clean</div>
-              <div class="setting-hint" data-i18n="cln.sched_h">Runs safely when charging, screen off &amp; battery >= 50%</div>
+              <div class="setting-name" data-i18n="cln.sched_t">Auto-Clean Schedule</div>
+              <div class="setting-hint" data-i18n="cln.sched_h">Runs while charging with the screen off</div>
             </div>
             <label class="switch"><input type="checkbox" id="chk-clean-sched"><span class="slider"></span></label>
           </div>
@@ -1549,7 +1609,7 @@
         </div>
         <button class="icon-btn" id="btn-close-guard-app" type="button" data-i18n-title="common.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
-      <div class="result-banner warn hidden" id="mg-prot-note" style="margin-bottom:8px" data-i18n="guard.prot_note">Protected system component — auto-start &amp; disable locked for safety</div>
+      <div class="result-banner warn hidden" id="mg-prot-note" style="margin-bottom:8px" data-i18n="guard.prot_note">System app — auto-start and disable are locked</div>
       <div class="sheet-sec">
         <div class="setting-row">
           <div class="setting-info"><div class="setting-name" data-i18n="guard.op_boot">Block Auto-Start (Boot)</div></div>
@@ -1572,6 +1632,47 @@
           <label class="switch"><input type="checkbox" id="chk-mg-wake"><span class="slider"></span></label>
         </div>
         <button type="button" class="secondary-btn" id="btn-mg-debloat" style="width:100%;margin-top:10px">--</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Update Changelog (i) Modal -->
+  <div class="modal-backdrop hidden" id="update-changelog-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong id="upd-cl-title" data-i18n="upd.changelog_title">What's New</strong>
+        <button class="icon-btn" id="btn-close-upd-cl" type="button" data-i18n-title="common.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <div class="sheet-sec">
+        <div class="upd-changelog-body" id="upd-cl-body"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px">
+        <button class="secondary-btn" id="btn-upd-cl-close" type="button" data-i18n="common.close">Close</button>
+        <button class="primary-btn" id="btn-upd-cl-go" type="button" data-i18n="upd.btn_update">Update</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Update Action Modal -->
+  <div class="modal-backdrop hidden" id="update-action-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong data-i18n="upd.modal_title">Update Flow Engine</strong>
+        <button class="icon-btn" id="btn-close-upd-act" type="button" data-i18n-title="common.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <div class="sheet-sec">
+        <div class="upd-ver-flow tnum">
+          <span class="pill" id="upd-act-cur">v2.5.9</span>
+          <span class="upd-arrow" aria-hidden="true">→</span>
+          <span class="pill ok" id="upd-act-new">v0.0.0</span>
+        </div>
+        <p class="card-sub" style="margin:8px 0 12px" data-i18n="upd.modal_desc">Download the release ZIP or update via your Root Manager's Modules tab.</p>
+        <a class="primary-btn" id="btn-upd-download" href="https://github.com/bagaasadit/Flow-Engine/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="upd.download_zip">Download Release ZIP</a>
+        <a class="secondary-btn" id="btn-upd-release" href="https://github.com/bagaasadit/Flow-Engine/releases/latest" target="_blank" rel="noopener noreferrer" style="margin-top:8px" data-i18n="upd.open_release">Open GitHub Release</a>
+      </div>
+      <div class="sheet-sec">
+        <div class="sheet-lbl" data-i18n="upd.ota_title">Root Manager OTA</div>
+        <div class="upd-ota-note" data-i18n="upd.ota_note">Open Magisk, KernelSU, BakaSU, or APatch → Modules → tap Update on Flow Engine, then reboot.</div>
       </div>
     </div>
   </div>

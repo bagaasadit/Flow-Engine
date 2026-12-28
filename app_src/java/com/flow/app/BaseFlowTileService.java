@@ -1,4 +1,4 @@
-package com.flow.monitor.ui;
+package com.flow.app;
 
 import android.content.SharedPreferences;
 import android.os.Build;
@@ -95,7 +95,7 @@ public abstract class BaseFlowTileService extends TileService {
                         Tile tile = getQsTile();
                         if (tile != null) {
                             tile.setState(Tile.STATE_INACTIVE);
-                            setTileSubtitleSafe(tile, "Service Offline");
+                            setTileSubtitleSafe(tile, "Offline");
                             tile.updateTile();
                         }
                         return;
@@ -115,7 +115,7 @@ public abstract class BaseFlowTileService extends TileService {
                     Tile tile = getQsTile();
                     if (tile != null) {
                         tile.setState(Tile.STATE_INACTIVE);
-                        setTileSubtitleSafe(tile, "Service Offline");
+                        setTileSubtitleSafe(tile, "Offline");
                         tile.updateTile();
                     }
                 }

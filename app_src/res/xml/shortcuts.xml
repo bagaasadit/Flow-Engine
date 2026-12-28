@@ -7,8 +7,8 @@
         android:shortcutShortLabel="@string/sc_hib_short"
         android:shortcutLongLabel="@string/sc_hib_long">
         <intent
-            android:action="com.flow.monitor.ui.ACTION_HIBERNATE_NOW"
-            android:targetPackage="com.flow.monitor.ui"
-            android:targetClass="com.flow.monitor.ui.HibernateShortcutActivity" />
+            android:action="com.flow.app.ACTION_HIBERNATE_NOW"
+            android:targetPackage="com.flow.app"
+            android:targetClass="com.flow.app.HibernateShortcutActivity" />
     </shortcut>
 </shortcuts>

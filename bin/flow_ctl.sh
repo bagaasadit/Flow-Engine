@@ -2,6 +2,7 @@
 # Flow Engine Control CLI — invoked by WebUI (ksu.exec), service.sh, and action.sh
 
 export PATH="/system/bin:/vendor/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:${PATH}"
+umask 022
 if ! command -v awk >/dev/null 2>&1; then
     for _bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox /system/xbin/busybox; do
         if [ -x "$_bb" ]; then
@@ -38,9 +39,17 @@ ADB_BASE="$ADB_DIR/base.hosts"
 ADB_WL="$ADB_DIR/whitelist.txt"
 ADB_HOSTS="$ADB_DIR/hosts"
 ADB_META="$ADB_DIR/meta.txt"
+ADB_DNS_SNAP="$ADB_DIR/private_dns_snap.conf"
+ADB_UMOUNT_MARK="$ADB_DIR/umount_managed"
+ADB_KUMOUNT_MARK="$RT_DIR/adblock_kumount.managed"
+ADB_LIVE_DIR="/data/misc/net"
+ADB_LIVE_HOSTS="$ADB_LIVE_DIR/hosts_cache"
+ADB_SUSFS_MARK="$RT_DIR/adblock_susfs.active"
+ADB_SUSFS_REG="$RT_DIR/adblock_susfs.registered"
 AUTOSTART_LIST="$DATA_ROOT/autostart_blocked.list"
 APP_LABELS_JSON="$RUN_DIR/app_labels.json"
 GAME_PKGS_FILE="$RUN_DIR/game_pkgs.txt"
+PKG_META_STAMP="$RUN_DIR/packages_meta.stamp"
 APP_ICONS_DIR="$RUN_DIR/icons"
 SAVER_SNAP="$RUN_DIR/saver_snap.conf"
 SLEEP_SNAP="$RUN_DIR/sleep_snap.conf"
@@ -50,6 +59,10 @@ HEALTH_CSV="$DATA_DIR/health_sessions.csv"
 BACKUP_DEFAULT="/storage/emulated/0/Download/Flow-Engine-Backup.json"
 DAEMON_BIN="$MODDIR/bin/flow_engined"
 PID_FILE="$RUN_DIR/flow_engined.pid"
+NOTIFY_DEX="$MODDIR/bin/flow_notify.dex"
+STAGE_DEX="/data/local/tmp/.flow_notify.dex"
+APP_PROC="/system/bin/app_process64"
+[ -x "$APP_PROC" ] || APP_PROC="/system/bin/app_process"
 
 BATT_UEVENT="/sys/class/power_supply/battery/uevent"
 STOCK_CHG_CUR="/dev/.flow_engine_stock_chg_ua"
@@ -60,12 +73,13 @@ KCAL_DIR="/sys/devices/platform/kcal_ctrl.0"
 
 ensure_runtime_files() {
     mkdir -p "$DATA_ROOT" "$DATA_DIR" "$RUN_DIR" "$RT_DIR" 2>/dev/null
+    chmod 0755 "$RT_DIR" 2>/dev/null || true
     if [ ! -f "$CONF" ] && [ -f "$MODDIR/config/default.conf" ]; then
         cp "$MODDIR/config/default.conf" "$CONF"
         chmod 644 "$CONF"
     fi
-    if [ ! -f "$GLIST" ] && [ -f "$MODDIR/config/gamelist_default.txt" ]; then
-        cp "$MODDIR/config/gamelist_default.txt" "$GLIST"
+    if [ ! -f "$GLIST" ]; then
+        printf '# Flow Game Booster List (one package per line)\n' > "$GLIST"
         chmod 644 "$GLIST"
     fi
     if [ ! -f "$HIBLIST" ]; then
@@ -108,44 +122,48 @@ cfg_unlock() {
 
 prune_uninstalled_lists() {
     ensure_runtime_files
-    [ -f "$HIBLIST" ] || return 0
+    [ -f "$HIBLIST" ] || [ -f "$GLIST" ] || return 0
     _pm_all="$(pm list packages 2>/dev/null | sed 's/^package://; s/\r$//')"
     _pm_cnt="$(printf '%s\n' "$_pm_all" | awk 'NF>0{c++} END{print c+0}')"
     [ "${_pm_cnt:-0}" -ge 20 ] || return 0
 
     cfg_lock
-    {
-        printf '%s\n' "$_pm_all"
-        echo "===FLOW_LST==="
-        cat "$HIBLIST" 2>/dev/null
-    } | awk '
-        BEGIN { ph = 0; dropped = 0 }
-        $0 == "===FLOW_LST===" { ph = 1; next }
-        ph == 0 { gsub(/\r/, ""); if ($1 != "") inst[$1] = 1; next }
-        ph == 1 {
-            line = $0; gsub(/\r/, "", line)
-            if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) {
-                print line
-                next
+    for _plist in "$HIBLIST" "$GLIST"; do
+        [ -f "$_plist" ] || continue
+        {
+            printf '%s\n' "$_pm_all"
+            echo "===FLOW_LST==="
+            cat "$_plist" 2>/dev/null
+        } | awk '
+            BEGIN { ph = 0; dropped = 0 }
+            $0 == "===FLOW_LST===" { ph = 1; next }
+            ph == 0 { gsub(/\r/, ""); if ($1 != "") inst[$1] = 1; next }
+            ph == 1 {
+                line = $0; gsub(/\r/, "", line)
+                if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) {
+                    print line
+                    next
+                }
+                pkg = line
+                sub(/#.*/, "", pkg)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", pkg)
+                sub(/:.*/, "", pkg)
+                if (pkg == "" || (pkg in inst)) {
+                    print line
+                } else {
+                    dropped++
+                }
             }
-            pkg = line
-            sub(/#.*/, "", pkg)
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "", pkg)
-            if (pkg == "" || (pkg in inst)) {
-                print line
-            } else {
-                dropped++
-            }
-        }
-        END { if (dropped > 0) exit 42; exit 0 }
-    ' > "$HIBLIST.tmp.$$"
-    _rc=$?
-    if [ "$_rc" -eq 42 ] && [ -f "$HIBLIST.tmp.$$" ]; then
-        mv -f "$HIBLIST.tmp.$$" "$HIBLIST"
-        chmod 644 "$HIBLIST" 2>/dev/null || true
-    else
-        rm -f "$HIBLIST.tmp.$$" 2>/dev/null
-    fi
+            END { if (dropped > 0) exit 42; exit 0 }
+        ' > "${_plist}.tmp.$$"
+        _rc=$?
+        if [ "$_rc" -eq 42 ] && [ -f "${_plist}.tmp.$$" ]; then
+            mv -f "${_plist}.tmp.$$" "$_plist"
+            chmod 644 "$_plist" 2>/dev/null || true
+        else
+            rm -f "${_plist}.tmp.$$" 2>/dev/null
+        fi
+    done
     cfg_unlock
 }
 
@@ -454,7 +472,7 @@ probe_hw_caps_sh() {
     fi
 
     [ -d "$KCAL_DIR" ] && KCAL_AVAILABLE=1 || KCAL_AVAILABLE=0
-    if ([ "${SDK_INT:-0}" -eq 0 ] || [ "${SDK_INT:-0}" -ge 30 ]) && [ -d /product/overlay ]; then
+    if [ "${SDK_INT:-0}" -eq 0 ] || [ "${SDK_INT:-0}" -ge 31 ]; then
         RRO_AVAILABLE=1
     else
         RRO_AVAILABLE=0
@@ -700,78 +718,123 @@ daemon_pid() {
 }
 
 overlays_registered() {
-    cmd overlay list android 2>/dev/null | grep -q "com.flow.engine.overlay.scroll.long_glide"
+    if [ "${SDK_INT:-0}" -eq 0 ] || [ "${SDK_INT:-0}" -ge 31 ]; then
+        return 0
+    fi
+    cmd overlay list android 2>/dev/null | grep -qE "android:aosp_scroll_|com\.flow\.engine\.overlay\.scroll\.long_glide"
+}
+
+_disable_legacy_scroll_overlays() {
+    _ov_in="$1"
+    for _lop in \
+        com.flow.engine.overlay.scroll.long_glide \
+        com.flow.engine.overlay.scroll.smooth \
+        com.flow.engine.overlay.scroll.silky \
+        com.flow.engine.overlay.scroll.snappy
+    do
+        case "$_ov_in" in
+            *"[x] $_lop"*) cmd overlay disable "$_lop" >/dev/null 2>&1 || true ;;
+        esac
+    done
 }
 
 apply_scroll_overlay() {
-    mode="$1"
-    _ov_list="$(cmd overlay list android 2>/dev/null)"
-    printf '%s' "$_ov_list" | grep -q "com.flow.engine.overlay.scroll.long_glide" || { echo "true"; return 0; }
-    pkg=""
+    mode="${1:-stock}"
     case "$mode" in
-        long_glide) pkg="com.flow.engine.overlay.scroll.long_glide" ;;
-        smooth)     pkg="com.flow.engine.overlay.scroll.smooth" ;;
-        silky)      pkg="com.flow.engine.overlay.scroll.silky" ;;
-        snappy)     pkg="com.flow.engine.overlay.scroll.snappy" ;;
+        stock|long_glide|smooth|silky|snappy) ;;
+        *) mode="stock" ;;
     esac
-    _cur_en="$(printf '%s\n' "$_ov_list" | awk '/com\.flow\.engine\.overlay\.scroll\./ && /\[x\]/{gsub(/^.*\] /, ""); print}')"
-    if [ -z "$pkg" ] && [ -z "$_cur_en" ]; then
-        echo "false"
-        return 0
-    fi
-    if [ -n "$pkg" ] && [ "$_cur_en" = "$pkg" ]; then
-        echo "false"
-        return 0
-    fi
-    if [ -n "$pkg" ] && cmd overlay dump "$pkg" 2>/dev/null | grep -q "com.flow.engine.category.scroll"; then
-        cmd overlay enable-exclusive --category "$pkg" >/dev/null 2>&1
+    _ov_list="$(cmd overlay list android 2>/dev/null)"
+    _disable_legacy_scroll_overlays "$_ov_list"
+
+    if [ "$mode" = "stock" ]; then
+        case "$_ov_list" in
+            *"android:aosp_scroll_"*) ;;
+            *) echo "false"; return 0 ;;
+        esac
     else
-        for _op in \
-            com.flow.engine.overlay.scroll.long_glide \
-            com.flow.engine.overlay.scroll.smooth \
-            com.flow.engine.overlay.scroll.silky \
-            com.flow.engine.overlay.scroll.snappy
-        do
-            [ "$_op" = "$pkg" ] && continue
-            case "$_cur_en" in
-                *"$_op"*) cmd overlay disable "$_op" >/dev/null 2>&1 ;;
-            esac
-        done
-        if [ -n "$pkg" ]; then
-            cmd overlay enable "$pkg" >/dev/null 2>&1
-            cmd overlay set-priority "$pkg" highest >/dev/null 2>&1
+        _want_fab="android:aosp_scroll_${mode}"
+        _cur_fab="$(printf '%s\n' "$_ov_list" | awk '/android:aosp_scroll_/ && /\[x\]/{gsub(/^.*\] /, ""); print}')"
+        _all_fab="$(printf '%s\n' "$_ov_list" | awk '/android:aosp_scroll_/{gsub(/^.*\] /, ""); print}')"
+        if [ "$_cur_fab" = "$_want_fab" ] && [ "$_all_fab" = "$_want_fab" ]; then
+            echo "false"
+            return 0
         fi
+    fi
+
+    if [ -x "$APP_PROC" ] && stage_notify_dex; then
+        if ! CLASSPATH="$STAGE_DEX" "$APP_PROC" /system/bin FlowOverlay scroll "$mode" >/dev/null 2>&1; then
+            if [ "$mode" = "stock" ]; then
+                for _fop in aosp_scroll_long_glide aosp_scroll_smooth aosp_scroll_silky aosp_scroll_snappy; do
+                    cmd overlay disable "android:${_fop}" >/dev/null 2>&1 || true
+                done
+            else
+                echo "false"
+                return 1
+            fi
+        fi
+    elif [ "$mode" = "stock" ]; then
+        for _fop in aosp_scroll_long_glide aosp_scroll_smooth aosp_scroll_silky aosp_scroll_snappy; do
+            cmd overlay disable "android:${_fop}" >/dev/null 2>&1 || true
+        done
+    else
+        echo "false"
+        return 1
     fi
     echo "false"
 }
 
 apply_touch_overlay() {
-    mode="$1"
+    mode="${1:-stock}"
+    case "$mode" in
+        stock|responsive) ;;
+        *) mode="stock" ;;
+    esac
     _ov_list="$(cmd overlay list android 2>/dev/null)"
-    _tline="$(printf '%s\n' "$_ov_list" | grep "com.flow.engine.overlay.touch.responsive" | head -n 1)"
-    [ -n "$_tline" ] || { echo "true"; return 0; }
-    if [ "$mode" = "responsive" ]; then
-        case "$_tline" in
-            *"[x]"*) ;;
-            *)
-                cmd overlay enable com.flow.engine.overlay.touch.responsive >/dev/null 2>&1
-                cmd overlay set-priority com.flow.engine.overlay.touch.responsive highest >/dev/null 2>&1
-                ;;
+    case "$_ov_list" in
+        *"[x] com.flow.engine.overlay.touch.responsive"*)
+            cmd overlay disable com.flow.engine.overlay.touch.responsive >/dev/null 2>&1 || true
+            ;;
+    esac
+
+    if [ "$mode" = "stock" ]; then
+        case "$_ov_list" in
+            *"android:aosp_touch_responsive"*) ;;
+            *) echo "false"; return 0 ;;
         esac
     else
-        case "$_tline" in
-            *"[x]"*) cmd overlay disable com.flow.engine.overlay.touch.responsive >/dev/null 2>&1 ;;
+        case "$_ov_list" in
+            *"[x] android:aosp_touch_responsive"*)
+                echo "false"
+                return 0
+                ;;
         esac
+    fi
+
+    if [ -x "$APP_PROC" ] && stage_notify_dex; then
+        if ! CLASSPATH="$STAGE_DEX" "$APP_PROC" /system/bin FlowOverlay touch "$mode" >/dev/null 2>&1; then
+            if [ "$mode" = "stock" ]; then
+                cmd overlay disable android:aosp_touch_responsive >/dev/null 2>&1 || true
+            else
+                echo "false"
+                return 1
+            fi
+        fi
+    elif [ "$mode" = "stock" ]; then
+        cmd overlay disable android:aosp_touch_responsive >/dev/null 2>&1 || true
+    else
+        echo "false"
+        return 1
     fi
     echo "false"
 }
 
-# Validate strict non-negative base-10 integer (no arithmetic expr, no leading zeros) in [min, max].
+# Validate strict non-negative base-10 integer (no arithmetic expr, no leading zeros, <= 9 digits) in [min, max].
 is_uint_range() {
     case "$1" in
         0) ;;
-        [1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9]) ;;
-        *) return 1 ;;
+        ''|0*|*[!0-9]*) return 1 ;;
+        *) [ "${#1}" -le 9 ] || return 1 ;;
     esac
     [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
 }
@@ -886,11 +949,17 @@ apply_rom_key() {
             ;;
         scroll_mode)
             rm -f "$PENDING_OV" 2>/dev/null
-            pending="$(apply_scroll_overlay "$v")"
+            if ! pending="$(apply_scroll_overlay "$v")"; then
+                echo "false"
+                return 1
+            fi
             ;;
         touch_slop_mode)
             rm -f "$PENDING_OV" 2>/dev/null
-            pending="$(apply_touch_overlay "$v")"
+            if ! pending="$(apply_touch_overlay "$v")"; then
+                echo "false"
+                return 1
+            fi
             ;;
     esac
     echo "$pending"
@@ -1122,19 +1191,19 @@ cmd_status() {
     blur_live="$(getprop persist.sys.sf.disable_blurs 2>/dev/null | tr -d '\r\n')"
 
     ov_list="$(cmd overlay list android 2>/dev/null)"
-    if printf '%s' "$ov_list" | grep -q "com.flow.engine.overlay.scroll.long_glide"; then
+    if [ "$RRO_AVAILABLE" = "1" ] || printf '%s' "$ov_list" | grep -qE "android:aosp_scroll_|com\.flow\.engine\.overlay\.scroll\.long_glide"; then
         ov_reg="true"
     else
         ov_reg="false"
     fi
     scroll_live="stock"
-    if printf '%s' "$ov_list" | grep -q "\[x\] com.flow.engine.overlay.scroll.long_glide"; then scroll_live="long_glide"
-    elif printf '%s' "$ov_list" | grep -q "\[x\] com.flow.engine.overlay.scroll.smooth"; then scroll_live="smooth"
-    elif printf '%s' "$ov_list" | grep -q "\[x\] com.flow.engine.overlay.scroll.silky"; then scroll_live="silky"
-    elif printf '%s' "$ov_list" | grep -q "\[x\] com.flow.engine.overlay.scroll.snappy"; then scroll_live="snappy"
+    if printf '%s' "$ov_list" | grep -qE "\[x\] (android:aosp_scroll_long_glide|com\.flow\.engine\.overlay\.scroll\.long_glide)"; then scroll_live="long_glide"
+    elif printf '%s' "$ov_list" | grep -qE "\[x\] (android:aosp_scroll_smooth|com\.flow\.engine\.overlay\.scroll\.smooth)"; then scroll_live="smooth"
+    elif printf '%s' "$ov_list" | grep -qE "\[x\] (android:aosp_scroll_silky|com\.flow\.engine\.overlay\.scroll\.silky)"; then scroll_live="silky"
+    elif printf '%s' "$ov_list" | grep -qE "\[x\] (android:aosp_scroll_snappy|com\.flow\.engine\.overlay\.scroll\.snappy)"; then scroll_live="snappy"
     fi
     touch_live="stock"
-    if printf '%s' "$ov_list" | grep -q "\[x\] com.flow.engine.overlay.touch.responsive"; then touch_live="responsive"; fi
+    if printf '%s' "$ov_list" | grep -qE "\[x\] (android:aosp_touch_responsive|com\.flow\.engine\.overlay\.touch\.responsive)"; then touch_live="responsive"; fi
 
     c_bypass="$(get_conf bypass_charging 0)"
     c_lim_en="$(get_conf charge_limit_enabled 0)"
@@ -1147,7 +1216,7 @@ cmd_status() {
     c_bp_not="$(get_conf bypass_notify 1)"
     c_cfull_not="$(get_conf charge_full_notify 1)"
     c_clim_not="$(get_conf charge_limit_notify 1)"
-    c_bp_off="$(get_conf bypass_auto_off_unplug 0)"
+    c_bp_off="$(get_conf bypass_auto_off_unplug 1)"
     c_twarn_en="$(get_conf temp_warn_enabled 1)"
     c_twarn_c="$(get_conf temp_warn_c 43)"
     c_ui_lang="$(get_conf ui_lang en)"
@@ -1186,6 +1255,9 @@ cmd_status() {
     c_f2fs_gc="$(get_conf f2fs_idle_gc_enabled 0)"
     c_fw_en="$(get_conf firewall_enabled 0)"
     c_adb_en="$(get_conf adblock_enabled 0)"
+    c_adb_mode="$(_adblock_effective_mode)"
+    c_adb_dns="$(_adblock_dns_host 2>/dev/null)"
+    [ -n "$c_adb_dns" ] || c_adb_dns="dns.adguard-dns.com"
 
     [ -r "$ROOT_MGR_CACHE" ] || detect_root_manager
     root_mgr_lbl="Flow Engine"
@@ -1263,7 +1335,7 @@ cmd_status() {
     cat <<EOF
 {
   "ok": true,
-  "version": "v2.5.8",
+  "version": "v2.5.9",
   "daemon_pid": $dpid,
   "device": "$(json_esc "$DEVICE_NAME")",
   "sdk_int": ${SDK_INT:-0},
@@ -1432,7 +1504,9 @@ cmd_status() {
     "clean_sched_days": $c_cln_days,
     "f2fs_idle_gc_enabled": $c_f2fs_gc,
     "firewall_enabled": $c_fw_en,
-    "adblock_enabled": $c_adb_en
+    "adblock_enabled": $c_adb_en,
+    "adblock_mode": "$(json_esc "$c_adb_mode")",
+    "adblock_dns_host": "$(json_esc "$c_adb_dns")"
   }
 }
 EOF
@@ -1814,6 +1888,21 @@ cmd_set_conf() {
         kernel_profile)
             case "$val" in flow_default|custom) valid=1 ;; esac
             ;;
+        adblock_mode)
+            case "$val" in dns|hosts) valid=1 ;; esac
+            ;;
+        adblock_dns_host)
+            val="$(printf '%s' "$val" | tr 'A-Z' 'a-z')"
+            if [ -n "$val" ] && [ "${#val}" -le 253 ]; then
+                case "$val" in
+                    *[!a-z0-9.-]*) ;;
+                    *)
+                        printf '%s\n' "$val" | grep -qE '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$' && \
+                            printf '%s\n' "$val" | grep -qE '\.[a-z0-9-]*[a-z][a-z0-9-]*$' && valid=1
+                        ;;
+                esac
+            fi
+            ;;
     esac
     [ "$valid" = "1" ] || { echo '{"ok":false,"err":"invalid_value"}'; return 1; }
     if [ "$key" = "charge_limit_stop" ]; then
@@ -1832,8 +1921,32 @@ cmd_set_conf() {
             [ "$val" -lt 20 ] && val=20
         fi
     fi
+    _prev_val="$(get_conf "$key" "")"
+    if [ -z "$_prev_val" ]; then
+        case "$key" in
+            adblock_mode)
+                if command -v _adblock_effective_mode >/dev/null 2>&1; then
+                    _prev_val="$(_adblock_effective_mode)"
+                else
+                    [ "$(get_conf adblock_enabled 0)" = "1" ] && _prev_val="hosts" || _prev_val="dns"
+                fi
+                ;;
+            adblock_dns_host)
+                _prev_val="dns.adguard-dns.com"
+                ;;
+        esac
+    fi
+    if [ "$key" = "adblock_enabled" ] && [ "$val" = "1" ] && [ "$_prev_val" != "1" ]; then
+        if [ -z "$(get_conf adblock_mode "")" ]; then
+            put_conf "adblock_mode" "dns" >/dev/null 2>&1 || true
+        fi
+    fi
     put_conf "$key" "$val"
-    pending="$(apply_rom_key "$key" "$val")"
+    if ! pending="$(apply_rom_key "$key" "$val")"; then
+        [ -n "$_prev_val" ] && put_conf "$key" "$_prev_val" >/dev/null 2>&1 || true
+        printf '%s\n' "{\"ok\":false,\"err\":\"overlay_apply_failed\",\"key\":\"$(json_esc "$key")\"}"
+        return 1
+    fi
     if [ "$key" = "bypass_notify" ] && [ "$val" = "0" ]; then
         cmd_notify_bypass clear >/dev/null 2>&1
     fi
@@ -1853,7 +1966,8 @@ cmd_set_conf() {
         _apply_out="$(cmd_firewall_apply 2>/dev/null)"
         if [ $? -ne 0 ]; then
             [ "$val" = "1" ] && put_conf "$key" "0" >/dev/null 2>&1 || true
-            printf '%s\n' "${_apply_out:-{\"ok\":false,\"err\":\"firewall_apply_failed\"}}"
+            [ -n "$_apply_out" ] || _apply_out='{"ok":false,"err":"firewall_apply_failed"}'
+            printf '%s\n' "$_apply_out"
             return 1
         fi
     fi
@@ -1861,8 +1975,29 @@ cmd_set_conf() {
         _apply_out="$(cmd_adblock_apply 2>/dev/null)"
         if [ $? -ne 0 ]; then
             [ "$val" = "1" ] && put_conf "$key" "0" >/dev/null 2>&1 || true
-            printf '%s\n' "${_apply_out:-{\"ok\":false,\"err\":\"adblock_apply_failed\"}}"
+            [ -n "$_apply_out" ] || _apply_out='{"ok":false,"err":"adblock_apply_failed"}'
+            printf '%s\n' "$_apply_out"
             return 1
+        fi
+    fi
+    if [ "$key" = "adblock_mode" ] || [ "$key" = "adblock_dns_host" ]; then
+        if [ "$(get_conf adblock_enabled 0)" = "1" ]; then
+            _need_adb_apply=1
+            if [ "$key" = "adblock_dns_host" ] && command -v _adblock_effective_mode >/dev/null 2>&1 && [ "$(_adblock_effective_mode)" != "dns" ]; then
+                _need_adb_apply=0
+            fi
+            if [ "$_need_adb_apply" = "1" ]; then
+                _apply_out="$(cmd_adblock_apply 2>/dev/null)"
+                if [ $? -ne 0 ]; then
+                    [ -n "$_prev_val" ] && put_conf "$key" "$_prev_val" >/dev/null 2>&1 || true
+                    if [ -n "$_prev_val" ] && [ "$_prev_val" != "$val" ]; then
+                        cmd_adblock_apply >/dev/null 2>&1 || true
+                    fi
+                    [ -n "$_apply_out" ] || _apply_out='{"ok":false,"err":"adblock_apply_failed"}'
+                    printf '%s\n' "$_apply_out"
+                    return 1
+                fi
+            fi
         fi
     fi
     printf '%s\n' "{\"ok\":true,\"key\":\"$(json_esc "$key")\",\"value\":\"$(json_esc "$val")\",\"pending_reboot\":$pending}"
@@ -1942,8 +2077,15 @@ cmd_restore_flow_kernel() {
     fi
 
     if [ "$IS_MIATOLL" = "1" ]; then
+        _lmin=""
+        if [ -n "$CPU_LITTLE_DIR" ] && [ -r "$CPU_LITTLE_DIR/scaling_available_frequencies" ]; then
+            _lmin="$(awk '{for(i=1;i<=NF;i++){v=$i+0; if($i~/^[0-9]+$/ && v>0 && (m==0 || v<m)) m=v}} END{if(m>0) printf "%.0f", m}' "$CPU_LITTLE_DIR/scaling_available_frequencies" 2>/dev/null)"
+        fi
+        case "$_lmin" in
+            ''|0|*[!0-9]*) _lmin=576000 ;;
+        esac
         write_kernel_target cpu_little_gov schedutil
-        write_kernel_target cpu_little_min 300000
+        write_kernel_target cpu_little_min "$_lmin"
         write_kernel_target cpu_little_max 1804800
         write_kernel_target cpu_big_gov schedutil
         write_kernel_target cpu_big_min 652800
@@ -1960,7 +2102,7 @@ cmd_restore_flow_kernel() {
 
         put_conf kernel_profile flow_default
         put_conf cpu_little_gov schedutil
-        put_conf cpu_little_min 300000
+        put_conf cpu_little_min "$_lmin"
         put_conf cpu_little_max 1804800
         put_conf cpu_big_gov schedutil
         put_conf cpu_big_min 652800
@@ -2693,7 +2835,7 @@ is_hib_protected() {
     fi
     [ -n "$_IME_RESOLVED" ] && [ "$1" = "$_IME_RESOLVED" ] && return 0
     case "$1" in
-        android|com.android.systemui|com.flow.monitor.ui|com.android.phone|com.android.deskclock|com.google.android.deskclock|com.android.launcher3|com.termux|me.weishu.kernelsu|com.rifsxd.ksunext|com.sukisu.*|me.bmax.apatch|com.topjohnwu.magisk|io.github.huskydg.magisk|com.dergoogler.mmrl|io.github.a13e300.ksuwebui|*bakasu*)
+        android|com.android.systemui|com.flow.app|com.android.phone|com.android.deskclock|com.google.android.deskclock|com.android.launcher3|com.termux|me.weishu.kernelsu|com.rifsxd.ksunext|com.sukisu.*|me.bmax.apatch|com.topjohnwu.magisk|io.github.huskydg.magisk|com.dergoogler.mmrl|io.github.a13e300.ksuwebui|*bakasu*)
             return 0 ;;
     esac
     if [ -r "$ROOT_MGR_CACHE" ]; then
@@ -3163,8 +3305,8 @@ cmd_test_bypass() {
 cmd_apply_overlays() {
     ensure_runtime_files
     rm -f "$PENDING_OV" 2>/dev/null
-    apply_scroll_overlay "$(get_conf scroll_mode stock)" >/dev/null
-    apply_touch_overlay "$(get_conf touch_slop_mode stock)" >/dev/null
+    apply_scroll_overlay "$(get_conf scroll_mode stock)" >/dev/null || true
+    apply_touch_overlay "$(get_conf touch_slop_mode stock)" >/dev/null || true
     echo '{"ok":true}'
 }
 
@@ -3231,22 +3373,29 @@ cmd_apply_boot() {
     if [ "$kprof" = "custom" ]; then
         for t in cpu_little_gov cpu_little_max cpu_little_min cpu_big_gov cpu_big_max cpu_big_min gpu_gov gpu_max gpu_min io_sched tcp_cc; do
             v="$(get_conf "$t" "")"
-            [ -n "$v" ] && write_kernel_target "$t" "$v" >/dev/null 2>&1 || true
+            [ -n "$v" ] || continue
+            _cur_kt="$(read_kernel_target_live "$t" 2>/dev/null | tr -d '\r\n')"
+            if [ "$_cur_kt" != "$v" ]; then
+                write_kernel_target "$t" "$v" >/dev/null 2>&1 || true
+            fi
         done
     fi
     [ "$(get_conf firewall_enabled 0)" = "1" ] && cmd_firewall_apply >/dev/null 2>&1 || true
-    [ "$(get_conf adblock_enabled 0)" = "1" ] && cmd_adblock_apply >/dev/null 2>&1 || true
+    if [ "$(get_conf adblock_enabled 0)" = "1" ]; then
+        cmd_adblock_apply >/dev/null 2>&1 || true
+    else
+        _adblock_clear_umount_config
+        [ -r "$ADB_DNS_SNAP" ] && _adblock_dns_restore
+        if [ -f "$ADB_LIVE_HOSTS" ] && [ ! -f "$ADB_SUSFS_REG" ] && ! _adblock_is_mounted; then
+            rm -f "$ADB_LIVE_HOSTS" 2>/dev/null || true
+        fi
+    fi
     echo '{"ok":true}'
 }
 
-NOTIFY_DEX="$MODDIR/bin/flow_notify.dex"
-STAGE_DEX="/data/local/tmp/.flow_notify.dex"
-APP_PROC="/system/bin/app_process64"
-[ -x "$APP_PROC" ] || APP_PROC="/system/bin/app_process"
-
 CLICK_PKG=""
 CLICK_CLS=""
-CLICK_LABEL="Flow Engine"
+CLICK_LABEL="Flow"
 
 detect_root_manager() {
     CLICK_PKG=""
@@ -3327,7 +3476,17 @@ EOF
 
 stage_notify_dex() {
     [ -f "$NOTIFY_DEX" ] || return 1
-    if [ ! -f "$STAGE_DEX" ] || [ "$NOTIFY_DEX" -nt "$STAGE_DEX" ]; then
+    _dex_same=0
+    if [ -f "$STAGE_DEX" ]; then
+        if command -v cmp >/dev/null 2>&1; then
+            cmp -s "$NOTIFY_DEX" "$STAGE_DEX" 2>/dev/null && _dex_same=1
+        elif [ ! "$NOTIFY_DEX" -nt "$STAGE_DEX" ]; then
+            _src_sz="$(wc -c < "$NOTIFY_DEX" 2>/dev/null | tr -d ' \r\n')"
+            _dst_sz="$(wc -c < "$STAGE_DEX" 2>/dev/null | tr -d ' \r\n')"
+            [ -n "$_src_sz" ] && [ "$_src_sz" = "$_dst_sz" ] && _dex_same=1
+        fi
+    fi
+    if [ "$_dex_same" != "1" ]; then
         rm -f "$STAGE_DEX" 2>/dev/null
         cp -f "$NOTIFY_DEX" "$STAGE_DEX" 2>/dev/null || return 1
         chmod 444 "$STAGE_DEX" 2>/dev/null || true
@@ -3336,10 +3495,10 @@ stage_notify_dex() {
 }
 
 resolve_notif_click_target() {
-    if [ -d /data/user/0/com.flow.monitor.ui ] || [ -d /data/data/com.flow.monitor.ui ]; then
-        CLICK_PKG="com.flow.monitor.ui"
-        CLICK_CLS="com.flow.monitor.ui.MainActivity"
-        CLICK_LABEL="Flow Engine"
+    if [ -d /data/user/0/com.flow.app ] || [ -d /data/data/com.flow.app ]; then
+        CLICK_PKG="com.flow.app"
+        CLICK_CLS="com.flow.app.MainActivity"
+        CLICK_LABEL="Flow"
         return 0
     fi
     detect_root_manager
@@ -3349,7 +3508,7 @@ post_ongoing_notif() {
     if send_companion_alert bypass "$1" "$2" "power:pwr-charge"; then
         if stage_notify_dex && cmd notification list 2>/dev/null | grep -q "com\.android\.shell|.*|flow_bypass|"; then
             cmd notification list 2>/dev/null | grep "com\.android\.shell|.*|flow_bypass|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
-                [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_bypass' '$(sh_sq "$_id")'" >/dev/null 2>&1
+                [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_bypass' '$(sh_sq "$_id")'" </dev/null >/dev/null 2>&1
             done
         fi
         return 0
@@ -3371,7 +3530,7 @@ post_saver_notif() {
     if send_companion_alert saver "$1" "$2" "power:pwr-live"; then
         if stage_notify_dex && cmd notification list 2>/dev/null | grep -q "com\.android\.shell|.*|flow_saver|"; then
             cmd notification list 2>/dev/null | grep "com\.android\.shell|.*|flow_saver|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
-                [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_saver' '$(sh_sq "$_id")'" >/dev/null 2>&1
+                [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_saver' '$(sh_sq "$_id")'" </dev/null >/dev/null 2>&1
             done
         fi
         return 0
@@ -3394,7 +3553,7 @@ clear_bypass_ui() {
     if stage_notify_dex && cmd notification list 2>/dev/null | grep -q "|flow_bypass|"; then
         su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear" >/dev/null 2>&1
         cmd notification list 2>/dev/null | grep "|flow_bypass|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
-            [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_bypass' '$(sh_sq "$_id")'" >/dev/null 2>&1
+            [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_bypass' '$(sh_sq "$_id")'" </dev/null >/dev/null 2>&1
         done
     fi
 }
@@ -3404,7 +3563,7 @@ clear_saver_ui() {
     if stage_notify_dex && cmd notification list 2>/dev/null | grep -q "|flow_saver|"; then
         su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_saver" >/dev/null 2>&1
         cmd notification list 2>/dev/null | grep "|flow_saver|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
-            [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_saver' '$(sh_sq "$_id")'" >/dev/null 2>&1
+            [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_saver' '$(sh_sq "$_id")'" </dev/null >/dev/null 2>&1
         done
     fi
 }
@@ -3414,15 +3573,15 @@ send_companion_alert() {
     _ca_title="$2"
     _ca_body="$3"
     _ca_tab="$4"
-    pm path com.flow.monitor.ui >/dev/null 2>&1 || return 1
+    pm path com.flow.app >/dev/null 2>&1 || return 1
     if [ -n "$_ca_title" ]; then
-        _ca_res="$(am broadcast --user 0 --include-stopped-packages -n com.flow.monitor.ui/.FlowAlertReceiver \
+        _ca_res="$(am broadcast --user 0 --include-stopped-packages -n com.flow.app/.FlowAlertReceiver \
             --es kind "$_ca_kind" \
             --es title "$_ca_title" \
             --es body "$_ca_body" \
             --es tab "${_ca_tab:-power:pwr-charge}" 2>/dev/null)"
     else
-        _ca_res="$(am broadcast --user 0 --include-stopped-packages -n com.flow.monitor.ui/.FlowAlertReceiver \
+        _ca_res="$(am broadcast --user 0 --include-stopped-packages -n com.flow.app/.FlowAlertReceiver \
             --es kind "$_ca_kind" 2>/dev/null)"
     fi
     case "$_ca_res" in
@@ -3434,8 +3593,8 @@ send_companion_alert() {
 cmd_notify_saver() {
     action="${1:-clear}"
     if [ "$action" = "ensure" ]; then
-        if pm path com.flow.monitor.ui >/dev/null 2>&1; then
-            if cmd notification list 2>/dev/null | grep -q "com\.flow\.monitor\.ui|.*|flow_saver|"; then
+        if pm path com.flow.app >/dev/null 2>&1; then
+            if cmd notification list 2>/dev/null | grep -q "com\.flow\.app|.*|flow_saver|"; then
                 echo '{"ok":true,"present":true}'
                 return 0
             fi
@@ -3459,33 +3618,33 @@ cmd_notify_saver() {
             ;;
         daily|on)
             if [ "$_lang" = "id" ]; then
-                _title="Penghemat Baterai Aktif (Harian)"
-                _body="Baterai ${soc}% — Batas daya efisien dan penjagaan aplikasi latar aktif."
+                _title="Penghemat baterai aktif"
+                _body="Tersisa ${soc}%."
             else
-                _title="Battery Saver Active (Daily)"
-                _body="Battery ${soc}% — Efficiency limits and background power protection active."
+                _title="Battery Saver is on"
+                _body="${soc}% remaining."
             fi
             post_saver_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"daily"}'
             ;;
         extreme)
             if [ "$_lang" = "id" ]; then
-                _title="Penghemat Baterai Aktif (Ekstrem)"
-                _body="Baterai ${soc}% — Batas daya dan penghematan maksimal sedang aktif."
+                _title="Penghemat baterai aktif"
+                _body="Tersisa ${soc}%."
             else
-                _title="Battery Saver Active (Extreme)"
-                _body="Battery ${soc}% — Maximum endurance power limits active."
+                _title="Battery Saver is on"
+                _body="${soc}% remaining."
             fi
             post_saver_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"extreme"}'
             ;;
         sleep)
             if [ "$_lang" = "id" ]; then
-                _title="Mode Tidur Otomatis Aktif"
-                _body="Baterai ${soc}% — Penjagaan konsumsi daya semalaman sedang aktif."
+                _title="Penghemat baterai aktif"
+                _body="Tersisa ${soc}%."
             else
-                _title="Auto-Sleep Guard Active"
-                _body="Battery ${soc}% — Overnight standby drain protection is active."
+                _title="Battery Saver is on"
+                _body="${soc}% remaining."
             fi
             post_saver_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"sleep"}'
@@ -3500,8 +3659,8 @@ cmd_notify_saver() {
 cmd_notify_bypass() {
     action="${1:-clear}"
     if [ "$action" = "ensure" ]; then
-        if pm path com.flow.monitor.ui >/dev/null 2>&1; then
-            if cmd notification list 2>/dev/null | grep -q "com\.flow\.monitor\.ui|.*|flow_bypass|"; then
+        if pm path com.flow.app >/dev/null 2>&1; then
+            if cmd notification list 2>/dev/null | grep -q "com\.flow\.app|.*|flow_bypass|"; then
                 echo '{"ok":true,"present":true}'
                 return 0
             fi
@@ -3525,35 +3684,34 @@ cmd_notify_bypass() {
             ;;
         active|manual)
             if [ "$_lang" = "id" ]; then
-                _title="Bypass Charging Aktif"
-                _body="Baterai ${soc}% — Daya USB mengalir langsung ke sistem tanpa mengisi baterai."
+                _title="Bypass charging"
+                _body="Menggunakan daya USB (${soc}%)."
             else
-                _title="Bypass Charging Active"
-                _body="Battery ${soc}% — USB power flows directly to the system with battery charging paused."
+                _title="Bypass charging"
+                _body="Using USB power (${soc}%)."
             fi
             post_ongoing_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"active"}'
             ;;
         game)
             if [ "$_lang" = "id" ]; then
-                _title="Game Bypass Charging Aktif"
-                _body="Baterai ${soc}% — Bypass otomatis aktif saat bermain game dengan daya USB."
+                _title="Bypass charging"
+                _body="Aktif saat bermain game (${soc}%)."
             else
-                _title="Game Bypass Charging Active"
-                _body="Battery ${soc}% — Automatic bypass is active while gaming on USB power."
+                _title="Bypass charging"
+                _body="Active while gaming (${soc}%)."
             fi
             post_ongoing_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"game"}'
             ;;
         limit)
             _stop="$(get_conf charge_limit_stop 80)"
-            _res="$(get_conf charge_limit_resume 70)"
             if [ "$_lang" = "id" ]; then
-                _title="Batas Pengisian Aktif (${_stop}%)"
-                _body="Baterai ${soc}% — Pengisian dijeda pada batas ${_stop}% (isi ulang di ${_res}%)."
+                _title="Batas pengisian aktif"
+                _body="Berhenti di ${_stop}%."
             else
-                _title="Charge Limit Active (${_stop}%)"
-                _body="Battery ${soc}% — Charging paused at ${_stop}% limit (resumes at ${_res}%)."
+                _title="Charging limit active"
+                _body="Stopped at ${_stop}%."
             fi
             post_ongoing_notif "$_title" "$_body"
             echo '{"ok":true,"mode":"limit"}'
@@ -3593,7 +3751,7 @@ cmd_notify_temp_warn() {
         if stage_notify_dex; then
             su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_warn" >/dev/null 2>&1
             cmd notification list 2>/dev/null | grep "|flow_temp_warn|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
-                [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_temp_warn' '$(sh_sq "$_id")'" >/dev/null 2>&1
+                [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_temp_warn' '$(sh_sq "$_id")'" </dev/null >/dev/null 2>&1
             done
         fi
         echo '{"ok":true,"cleared":true}'
@@ -3604,11 +3762,11 @@ cmd_notify_temp_warn() {
         _cpkg="${CLICK_PKG:--}"
         _ccls="${CLICK_CLS:--}"
         if [ "$_lang" = "id" ]; then
-            _title="Peringatan Suhu Baterai (${bt}°C)"
-            _body="Suhu baterai mencapai ${bt}°C (CPU ${ct}°C), melebihi batas ${lim}°C. Kurangi beban atau istirahatkan perangkat sejenak."
+            _title="Suhu baterai tinggi"
+            _body="Suhu baterai ${bt}°C."
         else
-            _title="Battery Temperature Warning (${bt}°C)"
-            _body="Battery reached ${bt}°C (CPU ${ct}°C), above the ${lim}°C alert threshold. Reduce load or let the device cool down."
+            _title="Battery temperature high"
+            _body="Battery is at ${bt}°C."
         fi
         if send_companion_alert temp_warn "$_title" "$_body" "power:pwr-charge"; then
             echo '{"ok":true,"warned":true,"via":"companion"}'
@@ -3647,7 +3805,7 @@ cmd_notify_charge_alert() {
             if stage_notify_dex; then
                 su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_charge_full" >/dev/null 2>&1
                 cmd notification list 2>/dev/null | grep "|flow_charge_full|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
-                    [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_charge_full' '$(sh_sq "$_id")'" >/dev/null 2>&1
+                    [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_charge_full' '$(sh_sq "$_id")'" </dev/null >/dev/null 2>&1
                 done
             fi
             echo '{"ok":true,"cleared":"full"}'
@@ -3658,7 +3816,7 @@ cmd_notify_charge_alert() {
             if stage_notify_dex; then
                 su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_charge_limit" >/dev/null 2>&1
                 cmd notification list 2>/dev/null | grep "|flow_charge_limit|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
-                    [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_charge_limit' '$(sh_sq "$_id")'" >/dev/null 2>&1
+                    [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_charge_limit' '$(sh_sq "$_id")'" </dev/null >/dev/null 2>&1
                 done
             fi
             echo '{"ok":true,"cleared":"limit"}'
@@ -3668,7 +3826,7 @@ cmd_notify_charge_alert() {
             send_companion_alert clear_thermal_guard "" "" "" >/dev/null 2>&1 || true
             if stage_notify_dex; then
                 cmd notification list 2>/dev/null | grep "|flow_thermal_guard|" | while IFS='|' read -r _u _pkg _id _tag _uid; do
-                    [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_thermal_guard' '$(sh_sq "$_id")'" >/dev/null 2>&1
+                    [ -n "$_pkg" ] && [ -n "$_id" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' 'flow_thermal_guard' '$(sh_sq "$_id")'" </dev/null >/dev/null 2>&1
                 done
             fi
             echo '{"ok":true,"cleared":"thermal_guard"}'
@@ -3679,7 +3837,7 @@ cmd_notify_charge_alert() {
             if stage_notify_dex; then
                 su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify clear_charge_alerts" >/dev/null 2>&1
                 cmd notification list 2>/dev/null | grep -E '\|(flow_charge_full|flow_charge_limit|flow_thermal_guard)\|' | while IFS='|' read -r _u _pkg _id _tag _uid; do
-                    [ -n "$_pkg" ] && [ -n "$_id" ] && [ -n "$_tag" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' '$(sh_sq "$_tag")' '$(sh_sq "$_id")'" >/dev/null 2>&1
+                    [ -n "$_pkg" ] && [ -n "$_id" ] && [ -n "$_tag" ] && su 2000 -c "CLASSPATH='$STAGE_DEX' $APP_PROC /system/bin FlowNotify cancel_exact '$(sh_sq "$_pkg")' '$(sh_sq "$_tag")' '$(sh_sq "$_id")'" </dev/null >/dev/null 2>&1
                 done
             fi
             echo '{"ok":true,"cleared":"all"}'
@@ -3690,11 +3848,11 @@ cmd_notify_charge_alert() {
             _cpkg="${CLICK_PKG:--}"
             _ccls="${CLICK_CLS:--}"
             if [ "$_lang" = "id" ]; then
-                _title="Baterai Penuh (${soc}%)"
-                _body="Pengisian baterai telah mencapai ${soc}%. Pengisi daya sudah dapat dilepas."
+                _title="Baterai penuh"
+                _body="Terisi ${soc}%."
             else
-                _title="Battery Full (${soc}%)"
-                _body="Battery charging is complete (${soc}%). You may unplug the charger."
+                _title="Battery full"
+                _body="${soc}% charged."
             fi
             if send_companion_alert charge_full "$_title" "$_body" "power:pwr-charge"; then
                 echo '{"ok":true,"alert":"full","via":"companion"}'
@@ -3717,11 +3875,11 @@ cmd_notify_charge_alert() {
             _cpkg="${CLICK_PKG:--}"
             _ccls="${CLICK_CLS:--}"
             if [ "$_lang" = "id" ]; then
-                _title="Batas Pengisian Tercapai (${target}%)"
-                _body="Baterai mencapai batas ${target}% (saat ini ${soc}%) dan pengisian dijeda otomatis untuk menjaga kesehatan baterai."
+                _title="Pengisian berhenti di ${target}%"
+                _body="Baterai mencapai ${target}%."
             else
-                _title="Charge Limit Reached (${target}%)"
-                _body="Battery reached the ${target}% limit (currently ${soc}%) and charging paused automatically to protect battery health."
+                _title="Charging stopped at ${target}%"
+                _body="Battery reached ${target}%."
             fi
             if send_companion_alert charge_limit "$_title" "$_body" "power:pwr-charge"; then
                 echo '{"ok":true,"alert":"limit","via":"companion"}'
@@ -3748,11 +3906,11 @@ cmd_notify_charge_alert() {
             _tg_cap="${4:-0}"
             case "$_tg_cap" in ''|*[!0-9]*) _tg_cap=0 ;; esac
             if [ "$_lang" = "id" ]; then
-                _title="Perlindungan Suhu Pengisian (${_tg_bt}°C)"
-                _body="Baterai ${_tg_cap}% — Pengisian dijeda pada ${_tg_bt}°C (batas ${_tg_lim}°C) dan akan dilanjutkan otomatis setelah suhu turun."
+                _title="Pengisian berhenti"
+                _body="Suhu baterai terlalu panas (${_tg_bt}°C)."
             else
-                _title="Thermal Charge Guard (${_tg_bt}°C)"
-                _body="Battery ${_tg_cap}% — Charging paused at ${_tg_bt}°C (limit ${_tg_lim}°C) and will resume automatically after cooling down."
+                _title="Charging stopped"
+                _body="Battery is too warm (${_tg_bt}°C)."
             fi
             if send_companion_alert thermal_guard "$_title" "$_body" "power:pwr-charge"; then
                 echo '{"ok":true,"alert":"thermal_guard","via":"companion"}'
@@ -3777,6 +3935,19 @@ cmd_notify_charge_alert() {
 
 cmd_sync_app_meta() {
     ensure_runtime_files
+    _meta_mode="$1"
+    _stamp_file="${PKG_META_STAMP:-$RUN_DIR/packages_meta.stamp}"
+    _cur_stamp=""
+    if [ -r /data/system/packages.list ]; then
+        _cur_stamp="$(stat -c '%Y:%s' /data/system/packages.list 2>/dev/null | tr -d '\r\n')"
+    fi
+    if [ "$_meta_mode" = "if_changed" ] && [ -n "$_cur_stamp" ] && [ -s "$APP_LABELS_JSON" ] && [ -f "$GAME_PKGS_FILE" ] && [ -r "$_stamp_file" ]; then
+        _old_stamp="$(cat "$_stamp_file" 2>/dev/null | tr -d '\r\n')"
+        if [ "$_old_stamp" = "$_cur_stamp" ]; then
+            echo '{"ok":true,"cached":true}'
+            return 0
+        fi
+    fi
     mkdir -p "$APP_ICONS_DIR" 2>/dev/null
     chmod 755 "$APP_ICONS_DIR" 2>/dev/null || true
     if ! stage_notify_dex; then
@@ -3787,6 +3958,12 @@ cmd_sync_app_meta() {
     if [ -n "$_res" ] && [ -s "$APP_LABELS_JSON" ]; then
         chmod 644 "$APP_LABELS_JSON" 2>/dev/null || true
         [ -f "$GAME_PKGS_FILE" ] && chmod 644 "$GAME_PKGS_FILE" 2>/dev/null || true
+        if [ -n "$_cur_stamp" ]; then
+            if printf '%s\n' "$_cur_stamp" > "${_stamp_file}.tmp.$$" 2>/dev/null; then
+                chmod 644 "${_stamp_file}.tmp.$$" 2>/dev/null || true
+                mv -f "${_stamp_file}.tmp.$$" "$_stamp_file" 2>/dev/null || rm -f "${_stamp_file}.tmp.$$" 2>/dev/null
+            fi
+        fi
         printf '%s\n' "$_res"
         return 0
     fi
@@ -3833,7 +4010,19 @@ cmd_export_config() {
     esac
     now_ts="$(date +%s 2>/dev/null || echo 0)"
 
-    cfg_json="$(awk -F= '
+    _exp_adb_mode="$(_adblock_effective_mode)"
+    _exp_adb_dns="$(_adblock_dns_host 2>/dev/null)"
+    [ -n "$_exp_adb_dns" ] || _exp_adb_dns="dns.adguard-dns.com"
+
+    cfg_json="$(awk -F= -v def_am="$_exp_adb_mode" -v def_ah="$_exp_adb_dns" '
+        function emit_kv(ek, ev) {
+            gsub(/\\/, "\\\\", ek); gsub(/"/, "\\\"", ek)
+            gsub(/\\/, "\\\\", ev); gsub(/"/, "\\\"", ev)
+            if (!first) printf ",\n    "
+            else printf "\n    "
+            first=0
+            printf "\"%s\": \"%s\"", ek, ev
+        }
         BEGIN { printf "{"; first=1 }
         /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
         {
@@ -3842,15 +4031,16 @@ cmd_export_config() {
             gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
             gsub(/^[[:space:]]+|[[:space:]]+$|\r/, "", v)
             if (k != "") {
-                gsub(/\\/, "\\\\", k); gsub(/"/, "\\\"", k)
-                gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v)
-                if (!first) printf ",\n    "
-                else printf "\n    "
-                first=0
-                printf "\"%s\": \"%s\"", k, v
+                seen[k]=1
+                emit_kv(k, v)
             }
         }
-        END { if (!first) printf "\n  "; printf "}" }' "$CONF")"
+        END {
+            if (!("adblock_mode" in seen)) emit_kv("adblock_mode", def_am)
+            if (!("adblock_dns_host" in seen)) emit_kv("adblock_dns_host", def_ah)
+            if (!first) printf "\n  "
+            printf "}"
+        }' "$CONF")"
 
     glist_json="$(awk '
         BEGIN { printf "["; first=1 }
@@ -3930,7 +4120,7 @@ cmd_export_config() {
     cat <<EOF > "$out.tmp"
 {
   "flow_engine_backup": true,
-  "version": "v2.5.8",
+  "version": "v2.5.9",
   "exported_at": $now_ts,
   "config": $cfg_json,
   "gamelist": $glist_json,
@@ -4057,6 +4247,8 @@ cmd_import_config() {
     : > "$CONF.upd.$$"
 
     printf '%s\n' "$parsed" | {
+        saw_adb_en=""
+        saw_adb_mode=0
         while IFS= read -r line; do
             case "$line" in
                 C:*)
@@ -4105,6 +4297,19 @@ cmd_import_config() {
                             case "$v" in stock|responsive) ok=1 ;; esac ;;
                         kernel_profile)
                             case "$v" in flow_default|custom) ok=1 ;; esac ;;
+                        adblock_mode)
+                            case "$v" in dns|hosts) ok=1 ;; esac ;;
+                        adblock_dns_host)
+                            v="$(printf '%s' "$v" | tr 'A-Z' 'a-z')"
+                            if [ -n "$v" ] && [ "${#v}" -le 253 ]; then
+                                case "$v" in
+                                    *[!a-z0-9.-]*) ;;
+                                    *)
+                                        printf '%s\n' "$v" | grep -qE '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$' && \
+                                            printf '%s\n' "$v" | grep -qE '\.[a-z0-9-]*[a-z][a-z0-9-]*$' && ok=1
+                                        ;;
+                                esac
+                            fi ;;
                         kcal_preset)
                             case "$v" in stock|vivid|warm|crisp|custom) ok=1 ;; esac ;;
                         kcal_r|kcal_g|kcal_b)
@@ -4117,6 +4322,8 @@ cmd_import_config() {
                             printf '%s' "$v" | grep -qE '^[0-9]+$' && ok=1 ;;
                     esac
                     if [ "$ok" = "1" ]; then
+                        [ "$k" = "adblock_enabled" ] && saw_adb_en="$v"
+                        [ "$k" = "adblock_mode" ] && saw_adb_mode=1
                         printf '%s=%s\n' "$k" "$v" >> "$CONF.upd.$$"
                         apply_rom_key "$k" "$v" >/dev/null
                         restored_keys=$((restored_keys + 1))
@@ -4142,7 +4349,7 @@ cmd_import_config() {
                     f="${line#F:}"
                     if [ "$has_fw" = "1" ] && printf '%s' "$f" | grep -qE '^[a-zA-Z0-9._]+	[01]	[01]$'; then
                         _fp="${f%%	*}"
-                        case "$_fp" in android|com.flow.monitor.ui) ;; *) printf '%s\n' "$f" >> "$FW_RULES.tmp.$$" ;; esac
+                        case "$_fp" in android|com.flow.app) ;; *) printf '%s\n' "$f" >> "$FW_RULES.tmp.$$" ;; esac
                     fi
                     ;;
                 W:*)
@@ -4165,6 +4372,9 @@ cmd_import_config() {
                     ;;
             esac
         done
+        if [ "$saw_adb_en" = "1" ] && [ "$saw_adb_mode" = "0" ]; then
+            printf 'adblock_mode=hosts\n' >> "$CONF.upd.$$"
+        fi
         cfg_lock || { rm -f "$CONF.upd.$$" "$GLIST.tmp.$$" "$HIBLIST.tmp.$$" "$FW_RULES.tmp.$$" "$ADB_WL.tmp.$$" "$AUTOSTART_LIST.tmp.$$"; printf '0 0 0\n' > "$RUN_DIR/.import_counts.$$"; exit 1; }
         if [ -s "$CONF.upd.$$" ]; then
             awk -F= '
@@ -4233,6 +4443,194 @@ cmd_import_config() {
     printf '%s\n' "{\"ok\":true,\"path\":\"$(json_esc "$inp")\",\"restored_keys\":$rk,\"restored_games\":$rg,\"restored_hib\":$rh}"
 }
 
+sanitize_log_stream() {
+    awk '
+        BEGIN {
+            dq = "\"([^\\\\\"]|\\\\.)*(\"|\\\\?$)"
+            sq = "\047([^\\\\\047]|\\\\.)*(\047|\\\\?$)"
+        }
+        function redact_ci(line, pat, repl,    out, rest) {
+            out = ""
+            rest = line
+            while (match(tolower(rest), pat)) {
+                if (RLENGTH <= 0) break
+                if (RSTART > 1) out = out substr(rest, 1, RSTART - 1)
+                out = out repl
+                if (RSTART + RLENGTH <= length(rest)) {
+                    rest = substr(rest, RSTART + RLENGTH)
+                } else {
+                    rest = ""
+                }
+            }
+            return out rest
+        }
+        {
+            s = $0
+            lo = tolower(s)
+            if (index(lo, ".flow_ipc.json") > 0 || index(lo, "private key") > 0) {
+                print "[REDACTED_SENSITIVE_LINE]"
+                next
+            }
+            s = redact_ci(s, "x-flow-token[[:space:]]*[:=][[:space:]]*(" dq "|" sq "|[^[:space:]\"\047,;]+)", "[REDACTED_FLOW_TOKEN]")
+            s = redact_ci(s, "\"[^\"]*(authorization|token|secret|password|passwd|api_?key|private_?key|session_?id|credential)[^\"]*\"[[:space:]]*:[[:space:]]*(" dq "|-?[0-9]+)", "\"[REDACTED_KEY]\":\"[REDACTED]\"")
+            s = redact_ci(s, "authorization[[:space:]]*[:=][[:space:]]*digest[[:space:]]+.*", "[REDACTED_AUTH]")
+            s = redact_ci(s, "authorization[[:space:]]*[:=][[:space:]]*(bearer|basic|token|apikey|api-key)[[:space:]]+(" dq "|" sq "|[^[:space:]\"\047,;]+)", "[REDACTED_AUTH]")
+            s = redact_ci(s, "(set-)?cookie[[:space:]]*[:=][[:space:]]*.*", "[REDACTED_COOKIE]")
+            s = redact_ci(s, "(ipc_?token|access_?token|refresh_?token|auth_?token|api_?key|private_?key|session_?id|password|passwd|secret|token|credential)[[:space:]]*[:=][[:space:]]*(" dq "|" sq "|[^[:space:]\"\047,;&]+)", "[REDACTED_SECRET]")
+            s = redact_ci(s, "(androidboot\\.serialno|ro\\.serialno|serialno|imei|imsi)[[:space:]]*[:=][[:space:]]*(" dq "|" sq "|[^[:space:]\"\047,;]+)", "[REDACTED_ID]")
+            s = redact_ci(s, "eyj[a-z0-9_-]+\\.eyj[a-z0-9_-]+\\.[a-z0-9_-]+", "[REDACTED_JWT]")
+            s = redact_ci(s, "[a-z0-9._%+-]+@[a-z][a-z0-9-]*(\\.[a-z0-9-]+)*\\.[a-z][a-z]+", "[REDACTED_EMAIL]")
+            s = redact_ci(s, "[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]+", "[REDACTED_HEX]")
+            print s
+        }
+    '
+}
+
+cmd_export_error_log() {
+    ensure_runtime_files
+    _out_dir="/sdcard/Download"
+    if [ ! -d "$_out_dir" ] && [ -d "/storage/emulated/0/Download" ]; then
+        _out_dir="/storage/emulated/0/Download"
+    fi
+    mkdir -p "$_out_dir" 2>/dev/null || { echo '{"ok":false,"err":"mkdir_failed"}'; return 1; }
+
+    _ts="$(date +%Y%m%d-%H%M%S 2>/dev/null || printf '00000000-000000')"
+    _now_human="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf 'unknown')"
+    _out="${_out_dir}/Flow-Engine-Logs-${_ts}.txt"
+    if [ -e "$_out" ]; then
+        _suf=1
+        while [ -e "${_out_dir}/Flow-Engine-Logs-${_ts}-${_suf}.txt" ] && [ "$_suf" -lt 99 ]; do
+            _suf=$((_suf + 1))
+        done
+        _out="${_out_dir}/Flow-Engine-Logs-${_ts}-${_suf}.txt"
+    fi
+
+    # Keep unsanitized scratch captures strictly inside private runtime storage (never /sdcard/Download)
+    _priv_dir="$RT_DIR"
+    if [ ! -d "$_priv_dir" ] || [ ! -w "$_priv_dir" ]; then
+        _priv_dir="$RUN_DIR"
+    fi
+    mkdir -p "$_priv_dir" 2>/dev/null || { echo '{"ok":false,"err":"scratch_failed"}'; return 1; }
+    [ -d "$_priv_dir" ] && [ -w "$_priv_dir" ] || { echo '{"ok":false,"err":"scratch_failed"}'; return 1; }
+    _dmesg_tmp="${_priv_dir}/.exp_dmesg.$$"
+    _logcat_tmp="${_priv_dir}/.exp_logcat.$$"
+    _tmp="${_out}.tmp.$$"
+
+    _ver="v2.5.9"
+    _vc="259"
+    if [ -r "$MODDIR/module.prop" ]; then
+        _mv="$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | tr -d '\r\n')"
+        _mvc="$(sed -n 's/^versionCode=//p' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | tr -dc '0-9')"
+        [ -n "$_mv" ] && _ver="$_mv"
+        [ -n "$_mvc" ] && _vc="$_mvc"
+    fi
+
+    _dpid="$(cat "$PID_FILE" 2>/dev/null | tr -dc '0-9')"
+    _dalive="false"
+    if [ -n "$_dpid" ] && [ -r "/proc/$_dpid/cmdline" ] && tr '\0' ' ' < "/proc/$_dpid/cmdline" 2>/dev/null | grep -q "flow_engined"; then
+        _dalive="true"
+    else
+        _dpid="0"
+    fi
+
+    (
+        umask 077
+        rm -f "$_dmesg_tmp" "$_logcat_tmp"
+        dmesg 2>/dev/null | awk '
+            {
+                lo = tolower($0)
+                if (lo ~ /(error|err:|fail|warn|panic|oom|killed process|avc:|selinux|haptic|aw869|qti_haptics|vibrator|battery|batt|charger|chg_|smb|qcom-battery|thermal|tsens|lmh|bcl|f2fs|cpufreq|kgsl|flow_engine|flow_engined|bypass)/) print $0
+            }
+        ' | tail -n 250 > "$_dmesg_tmp" 2>/dev/null || : > "$_dmesg_tmp"
+
+        logcat -d -t 400 2>/dev/null | awk '
+            BEGIN { crash_rem = 0; crash_pid = "" }
+            {
+                lo = tolower($0)
+                if (crash_rem > 0) {
+                    if (lo ~ /androidruntime/ && (crash_pid == "" || $3 == crash_pid)) {
+                        print $0
+                        crash_rem--
+                        next
+                    }
+                    crash_rem = 0
+                    crash_pid = ""
+                }
+                if (lo ~ /androidruntime.*process:[[:space:]]*com\.flow\.app/) {
+                    print $0
+                    crash_rem = 15
+                    crash_pid = $3
+                    next
+                }
+                if (lo ~ /(com\.flow\.app|flow_engined|flow_ctl|flownotify|flowappmeta|flowoverlay|flowalert|flowipc|flowfileprovider|flow_engine|hibernateshortcut|(bypass|saver|physics|hibernator|hibernatenow|gamebooster|baseflow)tileservice|batteryservice|healthd|thermal-engine|hardware\.thermal|powerhal|deviceidle|avc:.*flow)/) print $0
+            }
+        ' | tail -n 250 > "$_logcat_tmp" 2>/dev/null || : > "$_logcat_tmp"
+    )
+
+    _dmesg_n="$(wc -l < "$_dmesg_tmp" 2>/dev/null | tr -dc '0-9')"
+    _logcat_n="$(wc -l < "$_logcat_tmp" 2>/dev/null | tr -dc '0-9')"
+    [ -n "$_dmesg_n" ] || _dmesg_n=0
+    [ -n "$_logcat_n" ] || _logcat_n=0
+
+    {
+        printf '================================================================================\n'
+        printf 'Flow Engine On-Demand Error & Diagnostics Log (Sanitized)\n'
+        printf 'Generated: %s\n' "$_now_human"
+        printf 'Module: %s (versionCode %s)\n' "$_ver" "$_vc"
+        printf 'Device: %s | Android SDK: %s | Kernel: %s\n' "${DEVICE_NAME:-unknown}" "${SDK_INT:-0}" "$(uname -r 2>/dev/null || printf 'unknown')"
+        printf 'Daemon PID: %s | Alive: %s\n' "$_dpid" "$_dalive"
+        printf 'Privacy: Zero background disk logging; IPC tokens, credentials & unrelated app logs excluded.\n'
+        printf '================================================================================\n\n'
+
+        printf '[1] DIAGNOSTICS SNAPSHOT (JSON)\n'
+        if [ -r "$RT_DIR/state.json" ] && [ -s "$RT_DIR/state.json" ]; then
+            cat "$RT_DIR/state.json" 2>/dev/null
+            printf '\n'
+        elif [ -r "$DATA_DIR/state.json" ] && [ -s "$DATA_DIR/state.json" ]; then
+            cat "$DATA_DIR/state.json" 2>/dev/null
+            printf '\n'
+        else
+            cmd_status 2>/dev/null || printf '{}\n'
+        fi
+
+        printf '\n[2] ACTIVE CONFIGURATION (NON-SECRET)\n'
+        if [ -r "$CONF" ]; then
+            cat "$CONF" 2>/dev/null
+            printf '\n'
+        else
+            printf '(config.conf not found)\n'
+        fi
+
+        printf '\n[3] KERNEL LOG (dmesg — %s filtered lines, newest 250)\n' "$_dmesg_n"
+        if [ -s "$_dmesg_tmp" ]; then
+            cat "$_dmesg_tmp" 2>/dev/null
+        else
+            printf '(no matching dmesg entries or dmesg unavailable)\n'
+        fi
+
+        printf '\n[4] ANDROID LOGCAT (logcat -d -t 400 — %s filtered lines, newest 250)\n' "$_logcat_n"
+        if [ -s "$_logcat_tmp" ]; then
+            cat "$_logcat_tmp" 2>/dev/null
+        else
+            printf '(no matching logcat entries or logcat unavailable)\n'
+        fi
+    } | sanitize_log_stream > "$_tmp"
+
+    _rc=$?
+    rm -f "$_dmesg_tmp" "$_logcat_tmp"
+    if [ "$_rc" -ne 0 ] || [ ! -s "$_tmp" ]; then
+        rm -f "$_tmp"
+        echo '{"ok":false,"err":"write_failed"}'
+        return 1
+    fi
+    mv -f "$_tmp" "$_out" || { rm -f "$_tmp"; echo '{"ok":false,"err":"write_failed"}'; return 1; }
+    chmod 664 "$_out" 2>/dev/null || true
+    am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$_out" >/dev/null 2>&1 || true
+    _bytes="$(stat -c %s "$_out" 2>/dev/null || wc -c < "$_out" 2>/dev/null | tr -dc '0-9')"
+    [ -n "$_bytes" ] || _bytes=0
+    printf '%s\n' "{\"ok\":true,\"path\":\"$(json_esc "$_out")\",\"bytes\":$_bytes,\"dmesg_lines\":$_dmesg_n,\"logcat_lines\":$_logcat_n}"
+}
+
 is_debloat_protected() {
     is_hib_protected "$1" && return 0
     case "$1" in
@@ -4286,15 +4684,18 @@ cmd_make_apk_icon() {
 
 cmd_install_apk() {
     apk="$1"
-    [ -n "$apk" ] && [ -f "$apk" ] && [ -r "$apk" ] || { echo '{"ok":false,"err":"apk_not_found"}'; return 1; }
+    [ -n "$apk" ] || { echo '{"ok":false,"err":"apk_not_found"}'; return 1; }
     case "$apk" in
         *..*) echo '{"ok":false,"err":"path_forbidden"}'; return 1 ;;
+    esac
+    [ -f "$apk" ] && [ -r "$apk" ] || { echo '{"ok":false,"err":"apk_not_found"}'; return 1; }
+    case "$apk" in
         *.apk|*.APK) ;;
         *) echo '{"ok":false,"err":"not_apk"}'; return 1 ;;
     esac
     sz="$(stat -c %s "$apk" 2>/dev/null || wc -c < "$apk" 2>/dev/null | tr -d ' \r\n')"
     [ "${sz:-0}" -gt 0 ] 2>/dev/null || { echo '{"ok":false,"err":"empty_apk"}'; return 1; }
-    out="$(cat "$apk" 2>/dev/null | pm install -r -S "$sz" 2>&1)"
+    out="$(cat "$apk" 2>/dev/null | pm install --user 0 -r -S "$sz" 2>&1)"
     if printf '%s' "$out" | grep -q "Success"; then
         echo '{"ok":true}'
         return 0
@@ -4303,7 +4704,7 @@ cmd_install_apk() {
     rm -f "$_tmp_apk"
     if cp -f "$apk" "$_tmp_apk" 2>/dev/null; then
         chmod 0644 "$_tmp_apk" 2>/dev/null || true
-        out="$(pm install -r "$_tmp_apk" 2>&1)"
+        out="$(pm install --user 0 -r "$_tmp_apk" 2>&1)"
         rm -f "$_tmp_apk"
         if printf '%s' "$out" | grep -q "Success"; then
             echo '{"ok":true}'
@@ -4375,7 +4776,7 @@ cmd_clear_app_cache() {
                 [ -d "$_appd" ] || continue
                 _pkg="${_appd##*/}"
                 case "$_pkg" in
-                    android|com.flow.monitor.ui) continue ;;
+                    android|com.flow.app) continue ;;
                 esac
                 _is_run=0
                 case "$_run_pkgs" in *"|${_pkg}|"*) _is_run=1 ;; esac
@@ -4469,7 +4870,7 @@ _firewall_apply_locked() {
 
     [ -f "$FW_RULES" ] || : > "$FW_RULES"
     _pm_uids="$(pm list packages -U 2>/dev/null)"
-    _flow_uids="$(printf '%s\n' "$_pm_uids" | awk '$1=="package:com.flow.monitor.ui"{sub(/^uid:/,"",$2); n=split($2,a,","); for(i=1;i<=n;i++) if(a[i]~/^[0-9]+$/) print a[i]; exit}')"
+    _flow_uids="$(printf '%s\n' "$_pm_uids" | awk '$1=="package:com.flow.app"{sub(/^uid:/,"",$2); n=split($2,a,","); for(i=1;i<=n;i++) if(a[i]~/^[0-9]+$/) print a[i]; exit}')"
 
     _rule_cmds="$({
         printf '%s\n' "$_pm_uids" | awk '{p=$1; sub(/^package:/,"",p); sub(/\r$/,"",p); u=$2; sub(/^uid:/,"",u); if (p!="" && u!="") printf "UID\t%s\t%s\n", p, u}'
@@ -4478,7 +4879,7 @@ _firewall_apply_locked() {
         $1=="UID" { uids[$2]=$3; next }
         $1=="RULE" {
             pkg=$2; w=$3+0; c=$4+0
-            if (pkg == "android" || pkg == "com.flow.monitor.ui") next
+            if (pkg == "android" || pkg == "com.flow.app") next
             ustr = uids[pkg]
             if (ustr != "") {
                 n = split(ustr, ua, ",")
@@ -4602,7 +5003,7 @@ cmd_firewall_toggle() {
     pkg="$1"; iface="$2"; blk="$3"
     printf '%s' "$pkg" | grep -qE '^[a-zA-Z0-9._]+$' || { echo '{"ok":false,"err":"invalid_pkg"}'; return 1; }
     case "$pkg" in
-        android|com.flow.monitor.ui) echo '{"ok":false,"err":"protected_pkg"}'; return 1 ;;
+        android|com.flow.app) echo '{"ok":false,"err":"protected_pkg"}'; return 1 ;;
     esac
     case "$iface" in wifi|cell) ;; *) echo '{"ok":false,"err":"invalid_iface"}'; return 1 ;; esac
     case "$blk" in 0|1) ;; *) echo '{"ok":false,"err":"invalid_val"}'; return 1 ;; esac
@@ -4661,7 +5062,7 @@ cmd_firewall_state() {
             for (k in is3) inc[k]=1
             for (k in rw) inc[k]=1
             for (i in net_sys) if (net_sys[i] in allp) inc[net_sys[i]]=1
-            delete inc["android"]; delete inc["com.flow.monitor.ui"]
+            delete inc["android"]; delete inc["com.flow.app"]
             for (p in inc) {
                 if (uids[p] >= 10000) {
                     b = (rw[p] || rc[p]) ? "0" : "1"
@@ -4732,6 +5133,186 @@ _adblock_is_mounted() {
     grep -q ' /system/etc/hosts ' "$(_adblock_mounts_file)" 2>/dev/null
 }
 
+_adblock_susfs_run() {
+    if command -v ksu_susfs >/dev/null 2>&1; then
+        ksu_susfs "$@"
+        return $?
+    fi
+    if command -v ksud >/dev/null 2>&1; then
+        ksud susfs "$@"
+        return $?
+    fi
+    return 127
+}
+
+_adblock_has_susfs_redirect() {
+    _adblock_susfs_run show enabled_features 2>/dev/null | grep -Fq "CONFIG_KSU_SUSFS_OPEN_REDIRECT"
+}
+
+_adblock_file_ino() {
+    _ino="$(stat -c '%i' "$1" 2>/dev/null | tr -dc '0-9')"
+    if [ -z "$_ino" ]; then
+        _ino="$(ls -id "$1" 2>/dev/null | awk '{print $1}' | tr -dc '0-9')"
+    fi
+    printf '%s' "$_ino"
+}
+
+_adblock_effective_mode() {
+    _m="$(get_conf adblock_mode "")"
+    case "$_m" in
+        dns|hosts)
+            printf '%s\n' "$_m"
+            return 0
+            ;;
+    esac
+    if [ "$(get_conf adblock_enabled 0)" = "1" ]; then
+        echo "hosts"
+    else
+        echo "dns"
+    fi
+}
+
+_adblock_dns_host() {
+    _h="$(get_conf adblock_dns_host dns.adguard-dns.com)"
+    _h="$(printf '%s' "$_h" | tr 'A-Z' 'a-z')"
+    [ -n "$_h" ] && [ "${#_h}" -le 253 ] || return 1
+    case "$_h" in
+        *[!a-z0-9.-]*) return 1 ;;
+    esac
+    if printf '%s\n' "$_h" | grep -qE '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$' && \
+       printf '%s\n' "$_h" | grep -qE '\.[a-z0-9-]*[a-z][a-z0-9-]*$'; then
+        printf '%s\n' "$_h"
+        return 0
+    fi
+    return 1
+}
+
+_adblock_dns_snapshot_once() {
+    _snap="${ADB_DNS_SNAP:-$ADB_DIR/private_dns_snap.conf}"
+    [ ! -f "$_snap" ] || return 0
+    mkdir -p "${_snap%/*}" 2>/dev/null || true
+    _om="$(settings get global private_dns_mode 2>/dev/null | tr -d '\r\n')"
+    _os="$(settings get global private_dns_specifier 2>/dev/null | tr -d '\r\n')"
+    if [ -z "$_om" ] || [ "$_om" = "null" ]; then _om="__NULL__"; fi
+    if [ -z "$_os" ] || [ "$_os" = "null" ]; then _os="__NULL__"; fi
+    _stmp="${_snap}.tmp.$$"
+    if printf 'orig_mode=%s\norig_spec=%s\n' "$_om" "$_os" > "$_stmp" 2>/dev/null; then
+        chmod 644 "$_stmp" 2>/dev/null || true
+        mv -f "$_stmp" "$_snap" 2>/dev/null || { rm -f "$_stmp" 2>/dev/null; return 1; }
+        return 0
+    fi
+    rm -f "$_stmp" 2>/dev/null || true
+    return 1
+}
+
+_adblock_dns_restore() {
+    _snap="${ADB_DNS_SNAP:-$ADB_DIR/private_dns_snap.conf}"
+    [ -r "$_snap" ] || return 0
+    _om="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="orig_mode"){print substr($0,i+1); exit}}' "$_snap" 2>/dev/null | tr -d '\r\n')"
+    _os="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="orig_spec"){print substr($0,i+1); exit}}' "$_snap" 2>/dev/null | tr -d '\r\n')"
+    if [ "$_om" = "__NULL__" ] || [ -z "$_om" ]; then
+        settings delete global private_dns_mode >/dev/null 2>&1 || true
+    else
+        settings put global private_dns_mode "$_om" >/dev/null 2>&1 || true
+    fi
+    if [ "$_os" = "__NULL__" ] || [ -z "$_os" ]; then
+        settings delete global private_dns_specifier >/dev/null 2>&1 || true
+    else
+        settings put global private_dns_specifier "$_os" >/dev/null 2>&1 || true
+    fi
+    rm -f "$_snap" 2>/dev/null || true
+    return 0
+}
+
+_adblock_dns_is_active() {
+    _dh="$(_adblock_dns_host 2>/dev/null)" || return 1
+    [ -n "$_dh" ] || return 1
+    _dm="$(settings get global private_dns_mode 2>/dev/null | tr -d '\r\n')"
+    [ "$_dm" = "hostname" ] || return 1
+    _ds="$(settings get global private_dns_specifier 2>/dev/null | tr -d '\r\n' | tr 'A-Z' 'a-z')"
+    [ "$_ds" = "$_dh" ]
+}
+
+_adblock_is_active() {
+    if [ "$(get_conf adblock_enabled 0)" = "1" ]; then
+        if command -v _adblock_effective_mode >/dev/null 2>&1; then
+            _am="$(_adblock_effective_mode)"
+        else
+            _am="$(get_conf adblock_mode "")"
+            [ "$_am" = "dns" ] || _am="hosts"
+        fi
+        if [ "$_am" = "dns" ]; then
+            if command -v _adblock_dns_is_active >/dev/null 2>&1; then
+                _adblock_dns_is_active
+                return $?
+            fi
+            return 1
+        fi
+    fi
+    if [ -f "$ADB_SUSFS_MARK" ] && [ -s "$ADB_LIVE_HOSTS" ]; then
+        return 0
+    fi
+    _adblock_is_mounted
+}
+
+_adblock_backend_name() {
+    if [ "$(get_conf adblock_enabled 0)" = "1" ]; then
+        if command -v _adblock_effective_mode >/dev/null 2>&1; then
+            _am="$(_adblock_effective_mode)"
+        else
+            _am="$(get_conf adblock_mode "")"
+            [ "$_am" = "dns" ] || _am="hosts"
+        fi
+        if [ "$_am" = "dns" ]; then
+            if command -v _adblock_dns_is_active >/dev/null 2>&1 && _adblock_dns_is_active; then
+                echo "private_dns"
+            else
+                echo "none"
+            fi
+            return 0
+        fi
+    fi
+    if [ -f "$ADB_SUSFS_MARK" ] && [ -s "$ADB_LIVE_HOSTS" ]; then
+        echo "susfs_redirect"
+    elif _adblock_is_mounted; then
+        if [ -f "$ADB_UMOUNT_MARK" ] || [ -f "$ADB_KUMOUNT_MARK" ]; then
+            echo "bind_umount"
+        else
+            echo "bind"
+        fi
+    else
+        echo "none"
+    fi
+}
+
+_adblock_stock_hosts_dump() {
+    if [ -r /system/etc/hosts ] && ! _adblock_is_mounted; then
+        _lc="$(wc -l < /system/etc/hosts 2>/dev/null | tr -dc '0-9')"
+        if [ "${_lc:-99}" -gt 0 ] && [ "${_lc:-99}" -le 16 ] 2>/dev/null; then
+            cat /system/etc/hosts 2>/dev/null && return 0
+        fi
+    fi
+    printf '127.0.0.1       localhost\n::1             ip6-localhost\n'
+}
+
+_adblock_write_live_inplace() {
+    _src="$1"
+    _ctx="${2:-u:object_r:net_data_file:s0}"
+    _dst="$ADB_LIVE_HOSTS"
+    [ -d "$ADB_LIVE_DIR" ] || return 1
+    [ -L "$_dst" ] && { rm -f "$_dst" 2>/dev/null || return 1; }
+    [ -f "$_dst" ] || { : > "$_dst" 2>/dev/null || return 1; }
+    if [ "$_src" = "__STOCK__" ]; then
+        _adblock_stock_hosts_dump > "$_dst" || return 1
+    else
+        cat "$_src" > "$_dst" || return 1
+    fi
+    chown 0:0 "$_dst" 2>/dev/null || true
+    chmod 644 "$_dst" 2>/dev/null || true
+    chcon "$_ctx" "$_dst" 2>/dev/null || true
+    return 0
+}
+
 _adblock_umount_hosts() {
     _um_i=0
     while _adblock_is_mounted && [ "$_um_i" -lt 6 ]; do
@@ -4740,21 +5321,137 @@ _adblock_umount_hosts() {
     done
 }
 
+_adblock_clear_umount_config() {
+    if [ -f "$ADB_KUMOUNT_MARK" ] || [ -f "$ADB_UMOUNT_MARK" ]; then
+        command -v ksud >/dev/null 2>&1 && ksud kernel umount del /system/etc/hosts >/dev/null 2>&1 || true
+        rm -f "$ADB_KUMOUNT_MARK" 2>/dev/null || true
+    fi
+    if [ -f "$ADB_UMOUNT_MARK" ]; then
+        command -v ksud >/dev/null 2>&1 && ksud umount-config del /system/etc/hosts >/dev/null 2>&1 || true
+        rm -f "$ADB_UMOUNT_MARK" 2>/dev/null || true
+    fi
+}
+
+_adblock_disable_locked() {
+    _adblock_umount_hosts
+    _adblock_clear_umount_config
+    if [ -f "$ADB_SUSFS_REG" ]; then
+        # Keep existing inode alive with clean stock localhost entries while kernel open_redirect is registered this boot
+        _adblock_write_live_inplace "__STOCK__" "u:object_r:net_data_file:s0" >/dev/null 2>&1 || true
+        rm -f "$ADB_SUSFS_MARK" 2>/dev/null || true
+    else
+        rm -f "$ADB_SUSFS_MARK" "$ADB_LIVE_HOSTS" 2>/dev/null || true
+    fi
+    if command -v _adblock_dns_restore >/dev/null 2>&1; then
+        _adblock_dns_restore
+    fi
+}
+
 _adblock_apply_locked() {
     adblock_ensure_files
+    mkdir -p "$RT_DIR" 2>/dev/null || true
     en="$(get_conf adblock_enabled 0)"
     if [ "$en" != "1" ]; then
-        _adblock_umount_hosts
-        echo '{"ok":true,"enabled":false,"mounted":false}'
+        _adblock_disable_locked
+        echo '{"ok":true,"enabled":false,"mounted":false,"backend":"none"}'
         return 0
+    fi
+    if command -v _adblock_effective_mode >/dev/null 2>&1; then
+        _mode="$(_adblock_effective_mode)"
+    else
+        _mode="$(get_conf adblock_mode "")"
+        [ "$_mode" = "dns" ] || _mode="hosts"
+    fi
+    if [ "$_mode" = "dns" ]; then
+        # Disable hosts-only cleanly without touching Private DNS snapshot
+        _adblock_umount_hosts
+        _adblock_clear_umount_config
+        if [ -f "$ADB_SUSFS_REG" ]; then
+            _adblock_write_live_inplace "__STOCK__" "u:object_r:net_data_file:s0" >/dev/null 2>&1 || true
+            rm -f "$ADB_SUSFS_MARK" 2>/dev/null || true
+        else
+            rm -f "$ADB_SUSFS_MARK" "$ADB_LIVE_HOSTS" 2>/dev/null || true
+        fi
+        _host=""
+        if command -v _adblock_dns_host >/dev/null 2>&1; then
+            _host="$(_adblock_dns_host 2>/dev/null)" || _host=""
+        fi
+        if [ -z "$_host" ]; then
+            echo '{"ok":false,"err":"dns_apply_failed"}'
+            return 1
+        fi
+        _had_snap=0
+        [ -f "${ADB_DNS_SNAP:-$ADB_DIR/private_dns_snap.conf}" ] && _had_snap=1
+        if ! _adblock_dns_snapshot_once; then
+            echo '{"ok":false,"err":"dns_apply_failed"}'
+            return 1
+        fi
+        if settings put global private_dns_specifier "$_host" >/dev/null 2>&1 && \
+           settings put global private_dns_mode hostname >/dev/null 2>&1; then
+            echo '{"ok":true,"enabled":true,"mounted":true,"backend":"private_dns"}'
+            return 0
+        fi
+        [ "$_had_snap" = "0" ] && _adblock_dns_restore
+        echo '{"ok":false,"err":"dns_apply_failed"}'
+        return 1
+    fi
+
+    if command -v _adblock_dns_restore >/dev/null 2>&1; then
+        _adblock_dns_restore
     fi
     if ! adblock_build_hosts; then
         echo '{"ok":false,"err":"build_hosts_failed"}'
         return 1
     fi
+
+    # Tier 1 (Banking-Safe, Zero Mount): SUSFS open_redirect (UID scheme 1 = non-su root / netd only)
+    if _adblock_has_susfs_redirect && [ -d "$ADB_LIVE_DIR" ]; then
+        _adblock_umount_hosts
+        _adblock_clear_umount_config
+        if _adblock_write_live_inplace "$ADB_HOSTS" "u:object_r:net_data_file:s0"; then
+            _cur_ino="$(_adblock_file_ino "$ADB_LIVE_HOSTS")"
+            if _adblock_susfs_run add_open_redirect /system/etc/hosts "$ADB_LIVE_HOSTS" 1 >/dev/null 2>&1; then
+                printf '%s\n' "${_cur_ino:-1}" > "$ADB_SUSFS_REG" 2>/dev/null || true
+                printf '%s\n' "${_cur_ino:-1}" > "$ADB_SUSFS_MARK" 2>/dev/null || true
+                echo '{"ok":true,"enabled":true,"mounted":true,"backend":"susfs_redirect"}'
+                return 0
+            fi
+        fi
+    fi
+
+    # Tier 2 / 3 (Non-SUSFS Fallback): bind-mount from /data/misc/net (never /data/adb/flow_engine) + live & persistent ksud umount
+    _mnt_src="$ADB_HOSTS"
+    if [ -d "$ADB_LIVE_DIR" ] && _adblock_write_live_inplace "$ADB_HOSTS" "u:object_r:system_file:s0"; then
+        _mnt_src="$ADB_LIVE_HOSTS"
+    fi
     _adblock_umount_hosts
-    if nsenter -t 1 -m -- mount --bind "$ADB_HOSTS" /system/etc/hosts 2>/dev/null || mount --bind "$ADB_HOSTS" /system/etc/hosts 2>/dev/null; then
-        echo '{"ok":true,"enabled":true,"mounted":true}'
+    if nsenter -t 1 -m -- mount --bind "$_mnt_src" /system/etc/hosts 2>/dev/null || mount --bind "$_mnt_src" /system/etc/hosts 2>/dev/null; then
+        _bk="bind"
+        if command -v ksud >/dev/null 2>&1; then
+            # 1. Persistent umount-config (for future boots)
+            if [ -f "$ADB_UMOUNT_MARK" ]; then
+                _bk="bind_umount"
+            elif ! ksud umount-config list 2>/dev/null | grep -Fq '/system/etc/hosts'; then
+                if ksud umount-config add -f 2 /system/etc/hosts >/dev/null 2>&1 || ksud umount-config add /system/etc/hosts >/dev/null 2>&1; then
+                    : > "$ADB_UMOUNT_MARK" 2>/dev/null || true
+                    _bk="bind_umount"
+                fi
+            else
+                _bk="bind_umount"
+            fi
+            # 2. Live kernel umount list (applies immediately to newly launched non-root apps without reboot)
+            if [ -f "$ADB_KUMOUNT_MARK" ]; then
+                _bk="bind_umount"
+            elif ! ksud kernel umount list 2>/dev/null | grep -Fq '/system/etc/hosts'; then
+                if ksud kernel umount add -f 2 /system/etc/hosts >/dev/null 2>&1 || ksud kernel umount add /system/etc/hosts >/dev/null 2>&1; then
+                    : > "$ADB_KUMOUNT_MARK" 2>/dev/null || true
+                    _bk="bind_umount"
+                fi
+            else
+                _bk="bind_umount"
+            fi
+        fi
+        printf '%s\n' "{\"ok\":true,\"enabled\":true,\"mounted\":true,\"backend\":\"$_bk\"}"
         return 0
     fi
     echo '{"ok":false,"err":"mount_failed"}'
@@ -4815,7 +5512,7 @@ cmd_adblock_update() {
     _now="$(date +%s 2>/dev/null || echo 0)"
     printf '%s\n' "$_now" > "$ADB_META" 2>/dev/null
     chmod 644 "$ADB_META" 2>/dev/null || true
-    if [ "$(get_conf adblock_enabled 0)" = "1" ]; then
+    if [ "$(get_conf adblock_enabled 0)" = "1" ] && [ "$(_adblock_effective_mode)" = "hosts" ]; then
         _adblock_apply_locked >/dev/null 2>&1 || true
     fi
     cfg_unlock
@@ -4836,7 +5533,7 @@ cmd_adblock_whitelist() {
         echo '{"ok":false,"err":"invalid_action"}'; return 1
     fi
     chmod 644 "$ADB_WL" 2>/dev/null || true
-    if [ "$(get_conf adblock_enabled 0)" = "1" ]; then
+    if [ "$(get_conf adblock_enabled 0)" = "1" ] && [ "$(_adblock_effective_mode)" = "hosts" ]; then
         _adblock_apply_locked >/dev/null 2>&1 || true
     fi
     cfg_unlock
@@ -4847,8 +5544,22 @@ cmd_adblock_state() {
     adblock_ensure_files
     en="$(get_conf adblock_enabled 0)"
     [ "$en" = "1" ] && _en_js="true" || _en_js="false"
+    if command -v _adblock_effective_mode >/dev/null 2>&1; then
+        _mode="$(_adblock_effective_mode)"
+    else
+        _mode="$(get_conf adblock_mode "")"
+        if [ "$_mode" != "dns" ] && [ "$_mode" != "hosts" ]; then
+            [ "$en" = "1" ] && _mode="hosts" || _mode="dns"
+        fi
+    fi
+    _dhost=""
+    if command -v _adblock_dns_host >/dev/null 2>&1; then
+        _dhost="$(_adblock_dns_host 2>/dev/null)" || _dhost=""
+    fi
+    [ -n "$_dhost" ] || _dhost="dns.adguard-dns.com"
+    _bk="$(_adblock_backend_name)"
     _mnt_js="false"
-    _adblock_is_mounted && _mnt_js="true"
+    [ "$_bk" != "none" ] && _mnt_js="true"
     _src="$ADB_BASE"
     [ -s "$ADB_HOSTS" ] && _src="$ADB_HOSTS"
     _dcnt="$(awk '($1=="0.0.0.0" || $1=="127.0.0.1") && $2!="0.0.0.0" && $2!="localhost" && $2!="ip6-localhost" && $2!="broadcasthost" {c++} END{print c+0}' "$_src" 2>/dev/null)"
@@ -4868,7 +5579,7 @@ cmd_adblock_state() {
         }
         END { printf "]" }' "$ADB_WL" 2>/dev/null)"
     [ -n "$_wl_json" ] || _wl_json="[]"
-    printf '%s\n' "{\"ok\":true,\"enabled\":$_en_js,\"mounted\":$_mnt_js,\"domains\":${_dcnt:-0},\"updated_ts\":$_uts,\"whitelist\":$_wl_json}"
+    printf '%s\n' "{\"ok\":true,\"enabled\":$_en_js,\"mounted\":$_mnt_js,\"mode\":\"$(json_esc "$_mode")\",\"backend\":\"$_bk\",\"dns_host\":\"$(json_esc "$_dhost")\",\"domains\":${_dcnt:-0},\"updated_ts\":$_uts,\"whitelist\":$_wl_json}"
 }
 
 cmd_appctrl_state() {
@@ -4891,7 +5602,7 @@ cmd_appctrl_state() {
             if (home != "" && p == home) return 1
             if (ime != "" && p == ime) return 1
             if (rmp != "" && p == rmp) return 1
-            if (p ~ /^(android|com\.android\.systemui|com\.flow\.monitor\.ui|com\.android\.phone|com\.android\.deskclock|com\.google\.android\.deskclock|com\.android\.launcher3|com\.termux|me\.weishu\.kernelsu|com\.rifsxd\.ksunext|me\.bmax\.apatch|com\.topjohnwu\.magisk|io\.github\.huskydg\.magisk|com\.dergoogler\.mmrl|io\.github\.a13e300\.ksuwebui|com\.android\.settings|com\.android\.providers\.telephony|com\.android\.providers\.settings|com\.android\.providers\.contacts|com\.android\.providers\.media|com\.android\.providers\.downloads|com\.android\.externalstorage|com\.android\.webview|com\.google\.android\.webview|com\.android\.packageinstaller|com\.google\.android\.packageinstaller|com\.android\.documentsui|com\.google\.android\.documentsui|com\.google\.android\.gms|com\.google\.android\.gsf|com\.android\.vending|com\.android\.permissioncontroller|com\.google\.android\.permissioncontroller|com\.android\.bluetooth|com\.android\.nfc|com\.android\.server\.telecom|com\.android\.keychain|com\.android\.certinstaller|com\.android\.ext\.services|com\.google\.android\.ext\.services|com\.android\.connectivity\.resources|com\.google\.android\.connectivity\.resources|com\.android\.shell|com\.android\.se)$/) return 1
+            if (p ~ /^(android|com\.android\.systemui|com\.flow\.app|com\.android\.phone|com\.android\.deskclock|com\.google\.android\.deskclock|com\.android\.launcher3|com\.termux|me\.weishu\.kernelsu|com\.rifsxd\.ksunext|me\.bmax\.apatch|com\.topjohnwu\.magisk|io\.github\.huskydg\.magisk|com\.dergoogler\.mmrl|io\.github\.a13e300\.ksuwebui|com\.android\.settings|com\.android\.providers\.telephony|com\.android\.providers\.settings|com\.android\.providers\.contacts|com\.android\.providers\.media|com\.android\.providers\.downloads|com\.android\.externalstorage|com\.android\.webview|com\.google\.android\.webview|com\.android\.packageinstaller|com\.google\.android\.packageinstaller|com\.android\.documentsui|com\.google\.android\.documentsui|com\.google\.android\.gms|com\.google\.android\.gsf|com\.android\.vending|com\.android\.permissioncontroller|com\.google\.android\.permissioncontroller|com\.android\.bluetooth|com\.android\.nfc|com\.android\.server\.telecom|com\.android\.keychain|com\.android\.certinstaller|com\.android\.ext\.services|com\.google\.android\.ext\.services|com\.android\.connectivity\.resources|com\.google\.android\.connectivity\.resources|com\.android\.shell|com\.android\.se)$/) return 1
             if (p ~ /^(com\.sukisu\.|com\.android\.providers\.(media|downloads)\.|com\.google\.android\.providers\.(media|downloads)\.|com\.android\.inputmethod\.|com\.google\.android\.inputmethod\.|com\.android\.wifi\.|com\.google\.android\.wifi\.|com\.android\.networkstack|com\.google\.android\.networkstack|.*bakasu.*)/) return 1
             return 0
         }
@@ -4902,7 +5613,7 @@ cmd_appctrl_state() {
         $1=="BLK" { blk[$2]=1; next }
         END {
             for (p in allp) {
-                if (p == "android" || p == "com.flow.monitor.ui") continue
+                if (p == "android" || p == "com.flow.app") continue
                 u = is3[p] ? "0" : "1"
                 hb = (hasboot[p] || blk[p]) ? 1 : 0
                 printf "%s_%s\t%s\t%d\t%d\t%d\t%d\t%d\n", u, p, p, is3[p]?1:0, dis[p]?1:0, is_prot(p)?1:0, hb, blk[p]?1:0
@@ -5137,7 +5848,7 @@ cmd_game_net_enter() {
             done
         fi
 
-        if cmd wifi force-low-latency-mode enabled >/dev/null 2>&1; then
+        if cmd wifi force-low-latency-mode enabled </dev/null >/dev/null 2>&1; then
             printf 'WIFI_LL|1\n' >> "$_tmp_snap"
         fi
 
@@ -5175,6 +5886,7 @@ cmd_game_net_exit() {
     done
 
     if [ -r "$GAME_NET_SNAP" ]; then
+        _wifi_ll_restore=0
         while IFS='|' read -r kind a b c d e; do
             case "$kind" in
                 TC)
@@ -5192,10 +5904,13 @@ cmd_game_net_exit() {
                     [ -w "/proc/irq/$a/smp_affinity" ] && printf '%s\n' "$b" > "/proc/irq/$a/smp_affinity" 2>/dev/null || true
                     ;;
                 WIFI_LL)
-                    cmd wifi force-low-latency-mode disabled >/dev/null 2>&1 || true
+                    _wifi_ll_restore=1
                     ;;
             esac
         done < "$GAME_NET_SNAP"
+        if [ "$_wifi_ll_restore" = "1" ]; then
+            cmd wifi force-low-latency-mode disabled </dev/null >/dev/null 2>&1 || true
+        fi
         rm -f "$GAME_NET_SNAP"
     fi
 
@@ -5211,10 +5926,11 @@ case "$1" in
     notify_saver)        cmd_notify_saver "$2" "$3" "$4" "$5" ;;
     notify_temp_warn)    cmd_notify_temp_warn "$2" "$3" "$4" "$5" ;;
     notify_charge_alert) cmd_notify_charge_alert "$2" "$3" "$4" "$5" ;;
-    sync_app_meta)       cmd_sync_app_meta ;;
+    sync_app_meta)       cmd_sync_app_meta "$2" ;;
     fetch_app_icon)      cmd_fetch_app_icon "$2" ;;
     export_config)       cmd_export_config "$2" ;;
     import_config)       cmd_import_config "$2" ;;
+    export_error_log)    cmd_export_error_log ;;
     set_conf)            cmd_set_conf "$2" "$3" ;;
     set_kernel)          cmd_set_kernel "$2" "$3" ;;
     restore_flow_kernel) cmd_restore_flow_kernel ;;

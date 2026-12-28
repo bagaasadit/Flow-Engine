@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.flow.monitor.ui"
-    android:versionCode="258"
-    android:versionName="2.5.8">
+    package="com.flow.app"
+    android:versionCode="259"
+    android:versionName="2.5.9">
 
     <uses-sdk
         android:minSdkVersion="30"
         android:targetSdkVersion="35" />
 
-    <!-- Required solely for 127.0.0.1 loopback IPC and user-customizable charging/thermal alerts -->
+    <!-- INTERNET: 127.0.0.1 loopback IPC + opt-out in-app update check (raw.githubusercontent.com on UI open, 12h cache, disableable in Settings); POST_NOTIFICATIONS: user-customizable charging/thermal alerts -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -16,7 +16,7 @@
         android:allowBackup="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="Flow Engine"
+        android:label="Flow"
         android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -25,7 +25,7 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="true"
-            android:label="Flow Engine"
+            android:label="Flow"
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -52,7 +52,7 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
-                <action android:name="com.flow.monitor.ui.ACTION_HIBERNATE_NOW" />
+                <action android:name="com.flow.app.ACTION_HIBERNATE_NOW" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
@@ -83,7 +83,7 @@
             android:name=".PhysicsTileService"
             android:exported="true"
             android:icon="@drawable/ic_tile_physics"
-            android:label="AOSP Physics"
+            android:label="Scroll Feel"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
@@ -125,7 +125,7 @@
 
         <provider
             android:name=".FlowFileProvider"
-            android:authorities="com.flow.monitor.ui.fileprovider"
+            android:authorities="com.flow.app.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
 

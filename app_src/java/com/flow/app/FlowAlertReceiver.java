@@ -1,4 +1,4 @@
-package com.flow.monitor.ui;
+package com.flow.app;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -61,7 +61,7 @@ public class FlowAlertReceiver extends BroadcastReceiver {
         NotificationChannel existing = nm.getNotificationChannel(CH_STATUS);
         if (existing != null) return;
         NotificationChannel ch = new NotificationChannel(
-                CH_STATUS, "Ongoing Power Status", NotificationManager.IMPORTANCE_LOW);
+                CH_STATUS, "Power Status", NotificationManager.IMPORTANCE_LOW);
         ch.setSound(null, null);
         ch.enableVibration(false);
         ch.enableLights(false);
@@ -166,12 +166,12 @@ public class FlowAlertReceiver extends BroadcastReceiver {
         String body = intent.getStringExtra("body");
         String tab = intent.getStringExtra("tab");
         if (title == null || title.length() == 0) {
-            if (isBypass) title = "Bypass Charging Active";
-            else if (isSaver) title = "Battery Saver Active";
-            else if (isThermGuard) title = "Thermal Charge Guard";
-            else if (isWarn) title = "Battery Temperature Warning";
-            else if (isFull) title = "Battery Full";
-            else title = "Charge Limit Reached";
+            if (isBypass) title = "Bypass charging";
+            else if (isSaver) title = "Battery Saver is on";
+            else if (isThermGuard) title = "Charging stopped";
+            else if (isWarn) title = "Battery temperature high";
+            else if (isFull) title = "Battery full";
+            else title = "Charging stopped";
         }
         if (body == null) body = "";
         if (tab == null || tab.length() == 0) {

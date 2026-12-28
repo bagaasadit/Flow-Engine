@@ -9,6 +9,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -16,9 +17,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/system_properties.h>
 #include <sys/timerfd.h>
 #include <sys/types.h>
@@ -32,7 +35,7 @@
 #define CLOCK_BOOTTIME_ALARM 9
 #endif
 
-#define FLOW_ENGINE_VERSION "v2.5.8"
+#define FLOW_ENGINE_VERSION "v2.5.9"
 #define APP_LABELS_PATH "/data/adb/flow_engine/run/app_labels.json"
 #define APP_ICONS_DIR "/data/adb/flow_engine/run/icons"
 #define THUMBS_DIR "/data/adb/flow_engine/run/thumbs"
@@ -40,9 +43,12 @@
 #define FW_RULES_PATH "/data/adb/flow_engine/firewall.rules"
 #define ADB_DIR "/data/adb/flow_engine/adblock"
 #define ADB_HOSTS_PATH "/data/adb/flow_engine/adblock/hosts"
+#define ADB_SUSFS_MARK_PATH "/dev/.flow_engine_rt/adblock_susfs.active"
+#define ADB_LIVE_HOSTS_PATH "/data/misc/net/hosts_cache"
+#define ADB_SYS_HOSTS_PATH "/system/etc/hosts"
 #define MAX_IPC_WORKERS 32
 
-#define COMPANION_PKG "com.flow.monitor.ui"
+#define COMPANION_PKG "com.flow.app"
 #define COMPANION_DATA_DIR "/data/user/0/" COMPANION_PKG
 #define COMPANION_FILES_DIR COMPANION_DATA_DIR "/files"
 #define COMPANION_IPC_PATH COMPANION_FILES_DIR "/.flow_ipc.json"
@@ -123,6 +129,7 @@ static volatile sig_atomic_t g_stop = 0;
 static volatile sig_atomic_t g_ipc_resync_req = 0;
 static volatile sig_atomic_t g_force_cfg_reload = 0;
 static int g_wake_pipe[2] = {-1, -1};
+static int g_ipc_stop_pipe[2] = {-1, -1};
 
 typedef struct HwCapsTag HwCapsFwd;
 typedef struct {
@@ -157,6 +164,7 @@ static pthread_mutex_t g_screen_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_meta_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_dirsz_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_trash_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_hib_mu = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_cfg_recycle_bin = 1;
 static int g_clean_busy = 0;
 static int g_f2fs_gc_busy = 0;
@@ -181,6 +189,16 @@ static void ipc_update_live_mem(const char *data, size_t len);
 static void ipc_update_state_mem(const char *data, size_t len);
 static void ipc_invalidate_caches(const char *scope);
 static int is_valid_pkg_name(const char *s);
+static void refresh_root_mgr_cache(int force);
+static void read_root_mgr_pkg(char *out, size_t sz);
+static void read_root_mgr_label(char *out, size_t sz);
+
+static void set_thread_bg_prio(void) {
+    (void)setpriority(PRIO_PROCESS, 0, 10);
+#ifdef SYS_ioprio_set
+    (void)syscall(SYS_ioprio_set, 1, 0, (3 << 13));
+#endif
+}
 
 static unsigned long wake_main_loop(int reload_cfg) {
     unsigned long req_seq = 0;
@@ -207,6 +225,12 @@ static void handle_sig(int sig) {
     if (fd >= 0) {
         char b = 2;
         ssize_t unused = write(fd, &b, 1);
+        (void)unused;
+    }
+    int ifd = g_ipc_stop_pipe[1];
+    if (ifd >= 0) {
+        char b = 2;
+        ssize_t unused = write(ifd, &b, 1);
         (void)unused;
     }
 }
@@ -1384,7 +1408,10 @@ static void init_hw_caps(HwCaps *hc) {
         snprintf(ci->dir, sizeof(ci->dir), "%s", pdir);
         snprintf(fpath, sizeof(fpath), "%s/related_cpus", pdir);
         if (read_file_str(fpath, ci->cpus_str, sizeof(ci->cpus_str)) != 0 || !ci->cpus_str[0]) {
-            snprintf(ci->cpus_str, sizeof(ci->cpus_str), "%d", pid);
+            snprintf(fpath, sizeof(fpath), "%s/affected_cpus", pdir);
+            if (read_file_str(fpath, ci->cpus_str, sizeof(ci->cpus_str)) != 0 || !ci->cpus_str[0]) {
+                snprintf(ci->cpus_str, sizeof(ci->cpus_str), "%d", pid);
+            }
         }
         for (char *sp = ci->cpus_str; *sp; sp++) {
             if (*sp == ' ') *sp = ',';
@@ -1542,10 +1569,39 @@ static void init_hw_caps(HwCaps *hc) {
     hc->has_ddr_l3 = (access(DDR_LAT0_MIN, W_OK) == 0);
 
     hc->kcal_available = (access(KCAL_DIR, F_OK) == 0);
-    hc->rro_available = ((hc->sdk_int == 0 || hc->sdk_int >= 30) && access("/product/overlay", F_OK) == 0);
+    hc->rro_available = (hc->sdk_int == 0 || hc->sdk_int >= 31);
     hc->game_mode_supported = (hc->sdk_int == 0 || hc->sdk_int >= 31);
     hc->game_downscale_supported = (hc->sdk_int == 0 || hc->sdk_int >= 33);
     hc->soft_hib_native = (hc->sdk_int == 0 || hc->sdk_int >= 35);
+}
+
+static void pin_daemon_little_cpus(const HwCaps *hc) {
+    if (!hc || hc->cluster_count <= 0 || hc->cpu_core_count <= 1) return;
+    if (hc->little_idx < 0 || hc->little_idx >= hc->cluster_count) return;
+    const ClusterInfo *cl = &hc->clusters[hc->little_idx];
+    char cpus_buf[64] = {0};
+    char fpath[160];
+    snprintf(fpath, sizeof(fpath), "%s/related_cpus", cl->dir);
+    if (read_file_str(fpath, cpus_buf, sizeof(cpus_buf)) != 0 || !cpus_buf[0]) {
+        snprintf(fpath, sizeof(fpath), "%s/affected_cpus", cl->dir);
+        if (read_file_str(fpath, cpus_buf, sizeof(cpus_buf)) != 0 || !cpus_buf[0]) {
+            snprintf(cpus_buf, sizeof(cpus_buf), "%s", cl->cpus_str);
+        }
+    }
+    unsigned int mask = parse_cpu_list_mask(cpus_buf);
+    if (mask == 0) return;
+    cpu_set_t cset;
+    CPU_ZERO(&cset);
+    int cnt = 0;
+    for (int c = 0; c < 32 && c < CPU_SETSIZE; c++) {
+        if (mask & (1U << (unsigned int)c)) {
+            CPU_SET(c, &cset);
+            cnt++;
+        }
+    }
+    if (cnt > 0 && cnt < hc->cpu_core_count) {
+        (void)sched_setaffinity(0, sizeof(cset), &cset);
+    }
 }
 
 static void env_safe_copy(const char *src, char *dst, size_t sz) {
@@ -1750,7 +1806,11 @@ typedef struct {
     int f2fs_idle_gc_enabled;
     int firewall_enabled;
     int adblock_enabled;
+    char adblock_mode[16];
+    char adblock_dns_host[256];
     time_t mtime;
+    long mtime_nsec;
+    unsigned long ino;
 } FlowConfig;
 
 typedef struct {
@@ -1784,7 +1844,7 @@ static void init_default_config(FlowConfig *c) {
     c->bypass_notify = 1;
     c->charge_full_notify = 1;
     c->charge_limit_notify = 1;
-    c->bypass_auto_off_unplug = 0;
+    c->bypass_auto_off_unplug = 1;
     c->temp_warn_enabled = 1;
     c->temp_warn_c = 43.0;
     snprintf(c->ui_lang, sizeof(c->ui_lang), "en");
@@ -1795,6 +1855,8 @@ static void init_default_config(FlowConfig *c) {
     c->f2fs_idle_gc_enabled = 0;
     c->firewall_enabled = 0;
     c->adblock_enabled = 0;
+    snprintf(c->adblock_mode, sizeof(c->adblock_mode), "dns");
+    snprintf(c->adblock_dns_host, sizeof(c->adblock_dns_host), "dns.adguard-dns.com");
     snprintf(c->game_mode_level, sizeof(c->game_mode_level), "balanced_plus");
     c->game_auto_dnd = 0;
     c->game_lock_brightness = 1;
@@ -1859,20 +1921,81 @@ static double parse_finite_double(const char *s, double fallback) {
     return val;
 }
 
+static void sanitize_adblock_dns_host(const char *in, char *out, size_t out_sz) {
+    const char *def = "dns.adguard-dns.com";
+    if (!out || out_sz == 0) return;
+    if (!in || !in[0]) {
+        snprintf(out, out_sz, "%s", def);
+        return;
+    }
+    char tmp[256];
+    size_t len = strlen(in);
+    if (len < 3 || len > 253 || len >= sizeof(tmp) || len >= out_sz) {
+        snprintf(out, out_sz, "%s", def);
+        return;
+    }
+    int has_dot = 0;
+    int tld_has_alpha = 0;
+    size_t label_len = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        if (c == '.') {
+            if (label_len == 0 || label_len > 63 || tmp[i - 1] == '-') {
+                snprintf(out, out_sz, "%s", def);
+                return;
+            }
+            has_dot = 1;
+            tld_has_alpha = 0;
+            label_len = 0;
+            tmp[i] = '.';
+        } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            if (label_len >= 63) {
+                snprintf(out, out_sz, "%s", def);
+                return;
+            }
+            if (c >= 'a' && c <= 'z') tld_has_alpha = 1;
+            label_len++;
+            tmp[i] = (char)c;
+        } else if (c == '-') {
+            if (label_len == 0 || label_len >= 63) {
+                snprintf(out, out_sz, "%s", def);
+                return;
+            }
+            label_len++;
+            tmp[i] = '-';
+        } else {
+            snprintf(out, out_sz, "%s", def);
+            return;
+        }
+    }
+    if (!has_dot || !tld_has_alpha || label_len == 0 || label_len > 63 || tmp[len - 1] == '-') {
+        snprintf(out, out_sz, "%s", def);
+        return;
+    }
+    tmp[len] = '\0';
+    snprintf(out, out_sz, "%s", tmp);
+}
+
 static int maybe_reload_config(FlowConfig *c, int force) {
     struct stat st;
     if (stat(CONF_PATH, &st) != 0) {
         if (force) init_default_config(c);
         return force ? 1 : 0;
     }
-    if (!force && st.st_mtime == c->mtime) return 0;
+    if (!force && st.st_mtime == c->mtime &&
+        st.st_mtim.tv_nsec == c->mtime_nsec &&
+        (unsigned long)st.st_ino == c->ino) return 0;
 
     init_default_config(c);
     c->mtime = st.st_mtime;
+    c->mtime_nsec = st.st_mtim.tv_nsec;
+    c->ino = (unsigned long)st.st_ino;
 
     FILE *f = fopen(CONF_PATH, "r");
     if (!f) return 1;
-    char line[256];
+    int saw_adblock_mode = 0;
+    char line[512];
     while (fgets(line, sizeof(line), f)) {
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
@@ -1938,6 +2061,18 @@ static int maybe_reload_config(FlowConfig *c, int force) {
         else if (strcmp(k, "f2fs_idle_gc_enabled") == 0) c->f2fs_idle_gc_enabled = atoi(v) != 0;
         else if (strcmp(k, "firewall_enabled") == 0) c->firewall_enabled = atoi(v) != 0;
         else if (strcmp(k, "adblock_enabled") == 0) c->adblock_enabled = atoi(v) != 0;
+        else if (strcmp(k, "adblock_mode") == 0) {
+            if (strcmp(v, "dns") == 0 || strcmp(v, "hosts") == 0) {
+                snprintf(c->adblock_mode, sizeof(c->adblock_mode), "%s", v);
+                saw_adblock_mode = 1;
+            } else {
+                c->adblock_mode[0] = '\0';
+                saw_adblock_mode = 0;
+            }
+        }
+        else if (strcmp(k, "adblock_dns_host") == 0) {
+            sanitize_adblock_dns_host(v, c->adblock_dns_host, sizeof(c->adblock_dns_host));
+        }
     }
     fclose(f);
     g_cfg_recycle_bin = c->recycle_bin_enabled;
@@ -1967,6 +2102,11 @@ static int maybe_reload_config(FlowConfig *c, int force) {
     if (!is_valid_hhmm(c->auto_sleep_start)) snprintf(c->auto_sleep_start, sizeof(c->auto_sleep_start), "23:00");
     if (!is_valid_hhmm(c->auto_sleep_end)) snprintf(c->auto_sleep_end, sizeof(c->auto_sleep_end), "06:00");
     if (strcmp(c->ui_lang, "id") != 0) snprintf(c->ui_lang, sizeof(c->ui_lang), "en");
+    if (!saw_adblock_mode) {
+        snprintf(c->adblock_mode, sizeof(c->adblock_mode), "%s",
+                 c->adblock_enabled ? "hosts" : "dns");
+    }
+    sanitize_adblock_dns_host(c->adblock_dns_host, c->adblock_dns_host, sizeof(c->adblock_dns_host));
     return 1;
 }
 
@@ -2320,12 +2460,10 @@ static void load_cycle_state(CycleState *cs, const BatteryInfo *b) {
     }
 }
 
-static void save_cycle_state(const CycleState *cs) {
-    char tmp[128];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", CYCLE_STATE_PATH);
-    FILE *f = fopen(tmp, "w");
-    if (!f) return;
-    fprintf(f,
+static void save_cycle_state(const CycleState *cs, int force) {
+    static char last_written[768] = "";
+    char buf[768];
+    int n = snprintf(buf, sizeof(buf),
             "start_ts=%lld\nstart_soc=%d\nsot_sec=%.1f\nscreen_off_sec=%.1f\n"
             "deep_sleep_sec=%.1f\nsot_ma_sum=%lld\nsot_samples=%ld\n"
             "off_ma_sum=%lld\noff_samples=%ld\npeak_temp_c=%.1f\n"
@@ -2338,9 +2476,23 @@ static void save_cycle_state(const CycleState *cs) {
             cs->sot_uah, cs->sot_meas_sec, cs->off_uah, cs->off_meas_sec,
             cs->deep_uah, cs->deep_meas_sec, cs->off_since_uah_sec,
             cs->was_plugged, cs->plug_start_soc, cs->peak_plugged_soc);
+    if (n <= 0 || (size_t)n >= sizeof(buf)) return;
+    if (!force && last_written[0] != '\0' && strcmp(buf, last_written) == 0) return;
+
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", CYCLE_STATE_PATH);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    size_t wr = fwrite(buf, 1, (size_t)n, f);
     fclose(f);
+    if (wr != (size_t)n) {
+        unlink(tmp);
+        return;
+    }
     chmod(tmp, 0644);
-    rename(tmp, CYCLE_STATE_PATH);
+    if (rename(tmp, CYCLE_STATE_PATH) == 0) {
+        memcpy(last_written, buf, (size_t)n + 1);
+    }
 }
 
 typedef struct {
@@ -2552,12 +2704,12 @@ typedef struct {
     char end_tag[24];
 } ChargeHistEntry;
 
-static void save_charge_session(const ChargeSessionState *chs) {
-    char tmp[128];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", CHARGE_STATE_PATH);
-    FILE *f = fopen(tmp, "w");
-    if (!f) return;
-    fprintf(f,
+static void save_charge_session(const ChargeSessionState *chs, int force, int allow_steady_skip) {
+    static char last_written[768] = "";
+    static char last_core_sig[512] = "";
+    const char *ut = chs->usb_type[0] ? chs->usb_type : "USB";
+    char buf[768];
+    int n = snprintf(buf, sizeof(buf),
             "active=%d\nstart_ts=%lld\nlast_ts=%lld\nstart_soc=%d\npeak_soc=%d\ndur_sec=%.1f\n"
             "accum_uah=%lld\ninteg_mah=%.2f\nma_sum=%lld\nw_sum=%.2f\nsamples=%ld\n"
             "peak_w=%.2f\npeak_temp_c=%.1f\nusb_type=%s\n"
@@ -2565,12 +2717,42 @@ static void save_charge_session(const ChargeSessionState *chs) {
             chs->active, (long long)chs->start_ts, (long long)chs->last_ts,
             chs->start_soc, chs->peak_soc,
             chs->dur_sec, chs->accum_uah, chs->integ_mah, chs->ma_sum, chs->w_sum,
-            chs->samples, chs->peak_w, chs->peak_temp_c,
-            chs->usb_type[0] ? chs->usb_type : "USB",
+            chs->samples, chs->peak_w, chs->peak_temp_c, ut,
             chs->saw_bypass, chs->saw_limit, chs->saw_thermal, chs->reached_full);
+    if (n <= 0 || (size_t)n >= sizeof(buf)) return;
+
+    char core_sig[512];
+    int cn = snprintf(core_sig, sizeof(core_sig),
+            "%d|%lld|%d|%d|%lld|%.2f|%lld|%.2f|%ld|%.2f|%.1f|%s|%d|%d|%d|%d",
+            chs->active, (long long)chs->start_ts, chs->start_soc, chs->peak_soc,
+            chs->accum_uah, chs->integ_mah, chs->ma_sum, chs->w_sum,
+            chs->samples, chs->peak_w, chs->peak_temp_c, ut,
+            chs->saw_bypass, chs->saw_limit, chs->saw_thermal, chs->reached_full);
+    if (!force) {
+        if (last_written[0] != '\0' && strcmp(buf, last_written) == 0) return;
+        if (allow_steady_skip && cn > 0 && (size_t)cn < sizeof(core_sig) &&
+            last_core_sig[0] != '\0' && strcmp(core_sig, last_core_sig) == 0) {
+            return;
+        }
+    }
+
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", CHARGE_STATE_PATH);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    size_t wr = fwrite(buf, 1, (size_t)n, f);
     fclose(f);
+    if (wr != (size_t)n) {
+        unlink(tmp);
+        return;
+    }
     chmod(tmp, 0644);
-    rename(tmp, CHARGE_STATE_PATH);
+    if (rename(tmp, CHARGE_STATE_PATH) == 0) {
+        memcpy(last_written, buf, (size_t)n + 1);
+        if (cn > 0 && (size_t)cn < sizeof(core_sig)) {
+            memcpy(last_core_sig, core_sig, (size_t)cn + 1);
+        }
+    }
 }
 
 static void load_charge_session(ChargeSessionState *chs, const BatteryInfo *b) {
@@ -2701,7 +2883,7 @@ static int update_charge_session(ChargeSessionState *chs, const BatteryInfo *b,
         if (!chs->active) return 0;
         int recorded = archive_charge_session(chs, b->capacity);
         memset(chs, 0, sizeof(*chs));
-        save_charge_session(chs);
+        save_charge_session(chs, 1, 0);
         return recorded;
     }
 
@@ -2720,7 +2902,7 @@ static int update_charge_session(ChargeSessionState *chs, const BatteryInfo *b,
             chs->prev_uah = b->charge_counter_uah;
             chs->has_prev_uah = 1;
         }
-        save_charge_session(chs);
+        save_charge_session(chs, 1, 0);
         return 0;
     }
 
@@ -2819,12 +3001,16 @@ static void emit_charge_history_json(FILE *f) {
     fputc(']', f);
 }
 
-static void save_health_state(const HealthTracker *ht) {
-    char tmp[128];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", HEALTH_STATE_PATH);
-    FILE *f = fopen(tmp, "w");
-    if (!f) return;
-    fprintf(f,
+static char g_last_health_state_buf[512] = "";
+
+static void clear_health_state_file(void) {
+    unlink(HEALTH_STATE_PATH);
+    g_last_health_state_buf[0] = '\0';
+}
+
+static void save_health_state(const HealthTracker *ht, int force) {
+    char buf[512];
+    int n = snprintf(buf, sizeof(buf),
             "active=%d\nfinalized=%d\nreached_full=%d\n"
             "start_ts=%lld\nstart_soc=%d\npeak_soc=%d\n"
             "prev_uah=%ld\npeak_uah=%ld\naccum_uah=%lld\n"
@@ -2833,9 +3019,26 @@ static void save_health_state(const HealthTracker *ht) {
             (long long)ht->start_ts, ht->start_soc, ht->peak_soc,
             ht->prev_uah, ht->peak_uah, ht->accum_uah,
             ht->integ_mah, ht->integ_sec, ht->gap_sec, ht->was_paused);
+    if (n <= 0 || (size_t)n >= sizeof(buf)) return;
+    if (!force && g_last_health_state_buf[0] != '\0' &&
+        strcmp(buf, g_last_health_state_buf) == 0) {
+        return;
+    }
+
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", HEALTH_STATE_PATH);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    size_t wr = fwrite(buf, 1, (size_t)n, f);
     fclose(f);
+    if (wr != (size_t)n) {
+        unlink(tmp);
+        return;
+    }
     chmod(tmp, 0644);
-    rename(tmp, HEALTH_STATE_PATH);
+    if (rename(tmp, HEALTH_STATE_PATH) == 0) {
+        memcpy(g_last_health_state_buf, buf, (size_t)n + 1);
+    }
 }
 
 static void load_health_state(HealthTracker *ht, const BatteryInfo *b) {
@@ -2873,7 +3076,7 @@ static void load_health_state(HealthTracker *ht, const BatteryInfo *b) {
 
     time_t now = time(NULL);
     if (!active || start_ts <= 0 || (long long)now - start_ts > 86400) {
-        unlink(HEALTH_STATE_PATH);
+        clear_health_state_file();
         return;
     }
 
@@ -2994,7 +3197,7 @@ static int record_health_session(HealthTracker *ht, long design_uah) {
     ht->finalized = 1;
     ht->reached_full = 0;
     ht->was_paused = 0;
-    unlink(HEALTH_STATE_PATH);
+    clear_health_state_file();
     return recorded;
 }
 
@@ -3010,7 +3213,7 @@ static int update_health_tracker(HealthTracker *ht, const BatteryInfo *b, int pa
         ht->was_paused = 0;
         ht->full_taper_since = 0;
         ht->peak_uah = 0;
-        unlink(HEALTH_STATE_PATH);
+        clear_health_state_file();
         return rec;
     }
 
@@ -3044,7 +3247,7 @@ static int update_health_tracker(HealthTracker *ht, const BatteryInfo *b, int pa
             if (b->charge_counter_uah > 0) ht->prev_uah = b->charge_counter_uah;
             if (full_done_now) ht->reached_full = 1;
             ht->was_paused = 1;
-            save_health_state(ht);
+            save_health_state(ht, 1);
         } else if (ht->active) {
             ht->was_paused = 1;
         }
@@ -3066,7 +3269,7 @@ static int update_health_tracker(HealthTracker *ht, const BatteryInfo *b, int pa
         ht->integ_sec = 0.0;
         ht->gap_sec = 0.0;
         ht->was_paused = 0;
-        save_health_state(ht);
+        save_health_state(ht, 1);
         return 0;
     }
 
@@ -3161,17 +3364,47 @@ static int find_in_gamelist(const GameList *gl, const char *pkg) {
     return -1;
 }
 
-static int detect_top_game(const GameList *gl, const HwCaps *hc,
-                           char *out_pkg, size_t sz,
-                           char *out_prof, size_t psz,
-                           int *out_uid) {
-    if (out_uid) *out_uid = -1;
-    if (gl->count == 0 || !hc || !hc->top_app_procs[0]) return 0;
+typedef struct {
+    int game_found;
+    char game_pkg[MAX_PKG_LEN];
+    char game_prof[24];
+    int game_uid;
+    int webui_fg;
+} TopAppState;
+
+static void scan_top_app_state(const GameList *gl, const HwCaps *hc,
+                               int check_game, TopAppState *out) {
+    memset(out, 0, sizeof(*out));
+    out->game_uid = -1;
+
+    if (g_last_api_ts > 0) {
+        time_t api_age = time(NULL) - g_last_api_ts;
+        if (api_age >= 0 && api_age < 6) out->webui_fg = 1;
+    }
+    if (!out->webui_fg) {
+        struct stat st;
+        if (stat(WEBUI_OPEN_PATH, &st) == 0) {
+            time_t age = time(NULL) - st.st_mtime;
+            if (age >= 0 && age < 6) out->webui_fg = 1;
+        }
+    }
+
+    int need_game = (check_game && gl && gl->count > 0);
+    int need_webui = (!out->webui_fg);
+    if (!need_game && !need_webui) return;
+    if (!hc || !hc->top_app_procs[0]) return;
+
+    char mgr_pkg[128] = "";
+    if (need_webui) {
+        read_root_mgr_pkg(mgr_pkg, sizeof(mgr_pkg));
+    }
+
     FILE *f = fopen(hc->top_app_procs, "r");
-    if (!f) return 0;
+    if (!f) return;
 
     char pid_str[32];
     while (fgets(pid_str, sizeof(pid_str), f)) {
+        if (!need_game && !need_webui) break;
         long pid = atol(pid_str);
         if (pid <= 1) continue;
 
@@ -3188,27 +3421,36 @@ static int detect_top_game(const GameList *gl, const HwCaps *hc,
         close(fd);
         if (n <= 0) continue;
         cmd[n] = '\0';
-        char *colon = strchr(cmd, ':');
-        if (colon) *colon = '\0';
 
-        int idx = find_in_gamelist(gl, cmd);
-        if (idx >= 0) {
-            snprintf(out_pkg, sz, "%s", cmd);
-            if (out_prof && psz > 0) {
-                snprintf(out_prof, psz, "%s", gl->profiles[idx]);
+        if (need_webui) {
+            if (strstr(cmd, COMPANION_PKG) ||
+                (mgr_pkg[0] && strstr(cmd, mgr_pkg)) ||
+                strcasestr(cmd, "bakasu") || strcasestr(cmd, "kernelsu") ||
+                strcasestr(cmd, "ksunext") || strcasestr(cmd, "sukisu") ||
+                strcasestr(cmd, "apatch") || strcasestr(cmd, "magisk") ||
+                strcasestr(cmd, "mmrl") || strcasestr(cmd, "webui")) {
+                out->webui_fg = 1;
+                need_webui = 0;
             }
-            if (out_uid) {
+        }
+
+        if (need_game) {
+            char *colon = strchr(cmd, ':');
+            if (colon) *colon = '\0';
+            int idx = find_in_gamelist(gl, cmd);
+            if (idx >= 0) {
+                out->game_found = 1;
+                snprintf(out->game_pkg, sizeof(out->game_pkg), "%s", cmd);
+                snprintf(out->game_prof, sizeof(out->game_prof), "%s", gl->profiles[idx]);
                 char pdir[64];
                 struct stat pst;
                 snprintf(pdir, sizeof(pdir), "/proc/%ld", pid);
-                if (stat(pdir, &pst) == 0) *out_uid = (int)pst.st_uid;
+                if (stat(pdir, &pst) == 0) out->game_uid = (int)pst.st_uid;
+                need_game = 0;
             }
-            fclose(f);
-            return 1;
         }
     }
     fclose(f);
-    return 0;
 }
 
 static int run_quiet_cmd_tmo(const char *cmd, int timeout_sec) {
@@ -3818,58 +4060,6 @@ static void exit_battery_saver(BatterySaverState *bs, const HwCaps *hc) {
     bs->applied_level[0] = '\0';
 }
 
-static int is_webui_in_foreground(const HwCaps *hc) {
-    if (g_last_api_ts > 0) {
-        time_t api_age = time(NULL) - g_last_api_ts;
-        if (api_age >= 0 && api_age < 6) return 1;
-    }
-    struct stat st;
-    if (stat(WEBUI_OPEN_PATH, &st) == 0) {
-        time_t age = time(NULL) - st.st_mtime;
-        if (age >= 0 && age < 6) return 1;
-    }
-    char mgr_pkg[128] = "";
-    {
-        char cache_line[256];
-        if (read_file_str(ROOT_MGR_CACHE_PATH, cache_line, sizeof(cache_line)) == 0 &&
-            cache_line[0] != '\0') {
-            char *sep = strchr(cache_line, '|');
-            if (sep) *sep = '\0';
-            snprintf(mgr_pkg, sizeof(mgr_pkg), "%.127s", cache_line);
-        }
-    }
-    if (!hc || !hc->top_app_procs[0]) return 0;
-    FILE *f = fopen(hc->top_app_procs, "r");
-    if (!f) return 0;
-    char pid_str[32];
-    int found = 0;
-    while (fgets(pid_str, sizeof(pid_str), f)) {
-        long pid = atol(pid_str);
-        if (pid <= 1) continue;
-        char path[64], adj[16], cmd[128];
-        snprintf(path, sizeof(path), "/proc/%ld/oom_score_adj", pid);
-        if (read_file_str(path, adj, sizeof(adj)) != 0 || atoi(adj) != 0) continue;
-        snprintf(path, sizeof(path), "/proc/%ld/cmdline", pid);
-        int fd = open(path, O_RDONLY);
-        if (fd < 0) continue;
-        ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
-        close(fd);
-        if (n <= 0) continue;
-        cmd[n] = '\0';
-        if (strstr(cmd, COMPANION_PKG) ||
-            (mgr_pkg[0] && strstr(cmd, mgr_pkg)) ||
-            strcasestr(cmd, "bakasu") || strcasestr(cmd, "kernelsu") ||
-            strcasestr(cmd, "ksunext") || strcasestr(cmd, "sukisu") ||
-            strcasestr(cmd, "apatch") || strcasestr(cmd, "magisk") ||
-            strcasestr(cmd, "mmrl") || strcasestr(cmd, "webui")) {
-            found = 1;
-            break;
-        }
-    }
-    fclose(f);
-    return found;
-}
-
 static void maybe_apply_pending_overlay(int screen_on, int webui_fg) {
     if (access(PENDING_OV_PATH, F_OK) != 0) return;
     if (screen_on && webui_fg) return;
@@ -3922,6 +4112,8 @@ typedef struct {
     TelStream dis;
     int prev_usb;
     EtaSmoother eta;
+    unsigned long coarse_seq;
+    unsigned long saved_seq;
 } TelemetryStore;
 
 static TelemetryStore g_tel;
@@ -3975,7 +4167,8 @@ static void emit_csv_points(FILE *f, char mode, const TelPoint *buf, int cap, in
     }
 }
 
-static void tel_save(const TelemetryStore *ts) {
+static void tel_save(TelemetryStore *ts) {
+    if (ts->coarse_seq == ts->saved_seq) return;
     char tmp[128];
     snprintf(tmp, sizeof(tmp), "%s.tmp", TELEMETRY_CSV_PATH);
     FILE *f = fopen(tmp, "w");
@@ -3986,7 +4179,9 @@ static void tel_save(const TelemetryStore *ts) {
     emit_csv_points(f, 'D', ts->dis.coarse, TEL_COARSE_CAP, ts->dis.coarse_head, ts->dis.coarse_count);
     fclose(f);
     chmod(tmp, 0644);
-    rename(tmp, TELEMETRY_CSV_PATH);
+    if (rename(tmp, TELEMETRY_CSV_PATH) == 0) {
+        ts->saved_seq = ts->coarse_seq;
+    }
 }
 
 static void tel_record(TelemetryStore *ts, const BatteryInfo *b, long long now) {
@@ -4040,6 +4235,7 @@ static void tel_record(TelemetryStore *ts, const BatteryInfo *b, long long now) 
     if (s->coarse_count == 0 || now < s->last_coarse_ts || (now - s->last_coarse_ts) >= 28) {
         tel_push(s->coarse, TEL_COARSE_CAP, &s->coarse_head, &s->coarse_count, pt);
         s->last_coarse_ts = now;
+        ts->coarse_seq++;
     }
     s->session_end_ts = now;
 }
@@ -4559,26 +4755,78 @@ static void write_live_json(const HwCaps *hw,
     free(mbuf);
 }
 
-static void read_root_mgr_pkg(char *out, size_t sz) {
-    out[0] = '\0';
-    char buf[256] = {0};
-    if (read_file_str(ROOT_MGR_CACHE_PATH, buf, sizeof(buf)) == 0 && buf[0]) {
-        char *sep = strchr(buf, '|');
-        if (sep) *sep = '\0';
-        snprintf(out, sz, "%.*s", (int)(sz - 1), buf);
-    }
-}
+static char g_root_mgr_pkg_cache[128] = {0};
+static char g_root_mgr_label_cache[64] = "Root";
+static time_t g_root_mgr_checked_ts = 0;
+static time_t g_root_mgr_mtime = 0;
+static off_t g_root_mgr_size = -1;
 
-static void read_root_mgr_label(char *out, size_t sz) {
-    snprintf(out, sz, "Root");
+static void refresh_root_mgr_cache(int force) {
+    time_t now = time(NULL);
+    pthread_mutex_lock(&g_cache_mu);
+    if (!force && g_root_mgr_checked_ts > 0 && now >= g_root_mgr_checked_ts &&
+        (now - g_root_mgr_checked_ts) < 60) {
+        pthread_mutex_unlock(&g_cache_mu);
+        return;
+    }
+    time_t prev_mt = g_root_mgr_mtime;
+    off_t prev_sz = g_root_mgr_size;
+    pthread_mutex_unlock(&g_cache_mu);
+
+    struct stat st;
+    if (stat(ROOT_MGR_CACHE_PATH, &st) != 0) {
+        pthread_mutex_lock(&g_cache_mu);
+        g_root_mgr_pkg_cache[0] = '\0';
+        snprintf(g_root_mgr_label_cache, sizeof(g_root_mgr_label_cache), "Root");
+        g_root_mgr_mtime = 0;
+        g_root_mgr_size = -1;
+        g_root_mgr_checked_ts = now;
+        pthread_mutex_unlock(&g_cache_mu);
+        return;
+    }
+    if (!force && prev_sz >= 0 && st.st_mtime == prev_mt && st.st_size == prev_sz) {
+        pthread_mutex_lock(&g_cache_mu);
+        g_root_mgr_checked_ts = now;
+        pthread_mutex_unlock(&g_cache_mu);
+        return;
+    }
+
     char buf[256] = {0};
+    char pkg[128] = {0};
+    char lbl[64] = "Root";
     if (read_file_str(ROOT_MGR_CACHE_PATH, buf, sizeof(buf)) == 0 && buf[0]) {
         char *p1 = strchr(buf, '|');
         char *p2 = p1 ? strchr(p1 + 1, '|') : NULL;
+        if (p1) *p1 = '\0';
+        snprintf(pkg, sizeof(pkg), "%.127s", buf);
         if (p2 && p2[1]) {
-            snprintf(out, sz, "%.*s", (int)(sz - 1), p2 + 1);
+            snprintf(lbl, sizeof(lbl), "%.63s", p2 + 1);
         }
     }
+
+    pthread_mutex_lock(&g_cache_mu);
+    snprintf(g_root_mgr_pkg_cache, sizeof(g_root_mgr_pkg_cache), "%s", pkg);
+    snprintf(g_root_mgr_label_cache, sizeof(g_root_mgr_label_cache), "%s", lbl);
+    g_root_mgr_mtime = st.st_mtime;
+    g_root_mgr_size = st.st_size;
+    g_root_mgr_checked_ts = now;
+    pthread_mutex_unlock(&g_cache_mu);
+}
+
+static void read_root_mgr_pkg(char *out, size_t sz) {
+    if (!out || sz == 0) return;
+    refresh_root_mgr_cache(0);
+    pthread_mutex_lock(&g_cache_mu);
+    snprintf(out, sz, "%.*s", (int)(sz - 1), g_root_mgr_pkg_cache);
+    pthread_mutex_unlock(&g_cache_mu);
+}
+
+static void read_root_mgr_label(char *out, size_t sz) {
+    if (!out || sz == 0) return;
+    refresh_root_mgr_cache(0);
+    pthread_mutex_lock(&g_cache_mu);
+    snprintf(out, sz, "%.*s", (int)(sz - 1), g_root_mgr_label_cache);
+    pthread_mutex_unlock(&g_cache_mu);
 }
 
 static void write_state_json(const HwCaps *hw,
@@ -4693,8 +4941,11 @@ static void write_state_json(const HwCaps *hw,
     char esc_zalg[64], esc_tcp[64], esc_io[64], esc_cpubg[64], esc_lmk[160], esc_usap[160], esc_tr[160];
     char esc_kprof[64], esc_kpres[64], esc_gblvl[64], esc_bslvl[32], esc_hibm[32], esc_ass[16], esc_ase[16], esc_lang[16];
     char esc_p0gov[64], esc_p6gov[64], esc_gpugov[96], esc_gpuback[64];
+    char esc_adbmode[32], esc_adbdns[512];
     read_root_mgr_label(rm_lbl, sizeof(rm_lbl));
     read_root_mgr_pkg(rm_pkg, sizeof(rm_pkg));
+    json_escape(cfg->adblock_mode, esc_adbmode, sizeof(esc_adbmode));
+    json_escape(cfg->adblock_dns_host, esc_adbdns, sizeof(esc_adbdns));
     json_escape(hw->kernel_version, esc_kver, sizeof(esc_kver));
     json_escape(hw->device, esc_dev, sizeof(esc_dev));
     json_escape(hw->little_label, esc_llbl, sizeof(esc_llbl));
@@ -4913,7 +5164,9 @@ static void write_state_json(const HwCaps *hw,
             "    \"game_thermal_unlock\": %d,\n"
             "    \"game_net_boost\": %d,\n"
             "    \"firewall_enabled\": %d,\n"
-            "    \"adblock_enabled\": %d\n"
+            "    \"adblock_enabled\": %d,\n"
+            "    \"adblock_mode\": \"%s\",\n"
+            "    \"adblock_dns_host\": \"%s\"\n"
             "  }\n"
             "}\n",
             cfg->bypass_charging, cfg->charge_limit_enabled,
@@ -4938,7 +5191,8 @@ static void write_state_json(const HwCaps *hw,
             cfg->recycle_bin_enabled, cfg->clean_sched_enabled,
             cfg->clean_sched_days, cfg->f2fs_idle_gc_enabled,
             cfg->game_thermal_unlock, cfg->game_net_boost,
-            cfg->firewall_enabled, cfg->adblock_enabled);
+            cfg->firewall_enabled, cfg->adblock_enabled,
+            esc_adbmode, esc_adbdns);
     fclose(f);
     if (sbuf) {
         ipc_update_state_mem(sbuf, slen);
@@ -4955,19 +5209,16 @@ static void write_state_json(const HwCaps *hw,
     }
 }
 
-/* Returns 0 if no steady notification needed, 1 for SoC refresh, 2 for periodic ensure. */
+/* Returns 0 if no steady notification needed, 1 for SoC refresh (>=5% delta). */
 static int notify_steady_due(int cur_soc,
                              int last_soc,
                              int game_active,
                              time_t now,
                              time_t last_ensure) {
-    if (game_active) {
-        if (last_soc < 0 || abs(cur_soc - last_soc) >= 5) return 1;
-        if (now - last_ensure >= 120) return 2;
-        return 0;
-    }
-    if (cur_soc != last_soc) return 1;
-    if (now - last_ensure >= 90) return 2;
+    (void)game_active;
+    (void)now;
+    (void)last_ensure;
+    if (last_soc < 0 || abs(cur_soc - last_soc) >= 5) return 1;
     return 0;
 }
 
@@ -5172,6 +5423,7 @@ static void ipc_invalidate_caches(const char *scope) {
         cache_clear_one(&g_cache_firewall);
         cache_clear_one(&g_cache_adblock);
         cache_clear_one(&g_cache_appctrl);
+        g_root_mgr_checked_ts = 0;
         dirsz_cache_clear();
     } else if (strcmp(scope, "storage") == 0) {
         cache_clear_one(&g_cache_storage);
@@ -5395,7 +5647,7 @@ static int is_valid_pkg_name(const char *s) {
 static int is_protected_pkg(const char *pkg, const HwCaps *hw) {
     if (!pkg || !pkg[0]) return 1;
     static const char *const exact_prot[] = {
-        "android", "system_server", "com.android.systemui", "com.flow.monitor.ui",
+        "android", "system_server", "com.android.systemui", "com.flow.app",
         "com.android.phone", "com.android.deskclock", "com.google.android.deskclock",
         "com.android.launcher3", "com.termux", "me.weishu.kernelsu",
         "com.rifsxd.ksunext", "me.bmax.apatch", "com.topjohnwu.magisk",
@@ -5444,10 +5696,10 @@ static int is_safe_ctl_arg(const char *s, int allow_empty) {
 static int run_am_arg2(const char *subcmd, const char *pkg, const char *arg3) {
     if (arg3) {
         char *argv[] = {"am", (char *)subcmd, (char *)pkg, (char *)arg3, NULL};
-        return run_exec_capture("/system/bin/am", argv, NULL);
+        return run_exec_capture_timeout("/system/bin/am", argv, NULL, 15);
     }
     char *argv[] = {"am", (char *)subcmd, (char *)pkg, NULL};
-    return run_exec_capture("/system/bin/am", argv, NULL);
+    return run_exec_capture_timeout("/system/bin/am", argv, NULL, 15);
 }
 
 /* Minimal JSON body extractors (bounded, safe for Android package/file payloads). */
@@ -5670,6 +5922,21 @@ static int pid_in_list(int pid, const int *list, long cnt) {
     return 0;
 }
 
+static int cgroup_events_is_frozen(const char *ev_path) {
+    FILE *ef = fopen(ev_path, "r");
+    if (!ef) return 0;
+    char line[64];
+    int frozen = 0;
+    while (fgets(line, sizeof(line), ef)) {
+        if (strncmp(line, "frozen ", 7) == 0) {
+            if (line[7] == '1') frozen = 1;
+            break;
+        }
+    }
+    fclose(ef);
+    return frozen;
+}
+
 static int is_cgroup_frozen(uid_t uid, int pid) {
     char path[256], val[16];
     snprintf(path, sizeof(path), "/proc/%d/cgroup", pid);
@@ -5677,31 +5944,41 @@ static int is_cgroup_frozen(uid_t uid, int pid) {
     if (cf) {
         char line[256];
         while (fgets(line, sizeof(line), cf)) {
-            char *zero = strstr(line, "0::");
-            if (zero) {
-                char *rel = zero + 3;
-                size_t rlen = strlen(rel);
-                while (rlen > 0 && (rel[rlen - 1] == '\n' || rel[rlen - 1] == '\r')) rel[--rlen] = '\0';
-                if (rel[0] == '/' && strstr(rel, "..") == NULL) {
-                    char fpath[320];
-                    snprintf(fpath, sizeof(fpath), "/sys/fs/cgroup%s/cgroup.freeze", rel);
-                    if (read_file_str(fpath, val, sizeof(val)) == 0 && val[0] == '1') {
-                        fclose(cf);
-                        return 1;
-                    }
+            if (strncmp(line, "0::", 3) != 0) continue;
+            char *rel = line + 3;
+            size_t rlen = strlen(rel);
+            while (rlen > 0 && (rel[rlen - 1] == '\n' || rel[rlen - 1] == '\r')) rel[--rlen] = '\0';
+            if (rel[0] == '/' && rel[1] != '\0' && strstr(rel, "..") == NULL) {
+                char fpath[320];
+                snprintf(fpath, sizeof(fpath), "/sys/fs/cgroup%s/cgroup.freeze", rel);
+                if (read_file_str(fpath, val, sizeof(val)) == 0 && val[0] == '1') {
+                    fclose(cf);
+                    return 1;
+                }
+                snprintf(fpath, sizeof(fpath), "/sys/fs/cgroup%s/cgroup.events", rel);
+                if (cgroup_events_is_frozen(fpath)) {
+                    fclose(cf);
+                    return 1;
                 }
             }
+            break;
         }
         fclose(cf);
     }
     snprintf(path, sizeof(path), "/sys/fs/cgroup/apps/uid_%u/pid_%d/cgroup.freeze",
              (unsigned int)uid, pid);
     if (read_file_str(path, val, sizeof(val)) == 0 && val[0] == '1') return 1;
+    snprintf(path, sizeof(path), "/sys/fs/cgroup/apps/uid_%u/pid_%d/cgroup.events",
+             (unsigned int)uid, pid);
+    if (cgroup_events_is_frozen(path)) return 1;
     snprintf(path, sizeof(path), "/sys/fs/cgroup/apps/uid_%u/cgroup.freeze", (unsigned int)uid);
     if (read_file_str(path, val, sizeof(val)) == 0 && val[0] == '1') return 1;
     snprintf(path, sizeof(path), "/sys/fs/cgroup/uid_%u/pid_%d/cgroup.freeze",
              (unsigned int)uid, pid);
     if (read_file_str(path, val, sizeof(val)) == 0 && val[0] == '1') return 1;
+    snprintf(path, sizeof(path), "/sys/fs/cgroup/uid_%u/pid_%d/cgroup.events",
+             (unsigned int)uid, pid);
+    if (cgroup_events_is_frozen(path)) return 1;
     snprintf(path, sizeof(path), "/sys/fs/cgroup/uid_%u/cgroup.freeze", (unsigned int)uid);
     if (read_file_str(path, val, sizeof(val)) == 0 && val[0] == '1') return 1;
     return 0;
@@ -7112,6 +7389,47 @@ static int is_valid_filename_leaf(const char *s) {
     return non_ws;
 }
 
+static int remove_at_recursive(int parent_fd, const char *name, int depth,
+                               unsigned long long *freed_b) {
+    if (depth > 32 || parent_fd < 0 || !name || !name[0] ||
+        strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        return -1;
+    }
+    struct stat st;
+    if (fstatat(parent_fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        return (errno == ENOENT) ? 0 : -1;
+    }
+    if (!S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
+        if (unlinkat(parent_fd, name, 0) != 0) {
+            return (errno == ENOENT) ? 0 : -1;
+        }
+        if (freed_b && !S_ISLNK(st.st_mode) && st.st_size > 0) {
+            *freed_b += (unsigned long long)st.st_size;
+        }
+        return 0;
+    }
+    int dfd = openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return (errno == ENOENT) ? 0 : -1;
+    DIR *d = fdopendir(dfd);
+    if (!d) {
+        close(dfd);
+        return -1;
+    }
+    int had_err = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        if (remove_at_recursive(dirfd(d), de->d_name, depth + 1, freed_b) != 0) {
+            had_err = 1;
+        }
+    }
+    closedir(d);
+    if (unlinkat(parent_fd, name, AT_REMOVEDIR) != 0 && errno != ENOENT) {
+        had_err = 1;
+    }
+    return had_err ? -1 : 0;
+}
+
 static int remove_recursive(const char *path, int depth) {
     if (depth > 32) return -1;
     struct stat st;
@@ -7119,25 +7437,26 @@ static int remove_recursive(const char *path, int depth) {
     if (!S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
         return unlink(path);
     }
-    DIR *d = opendir(path);
-    if (!d) return -1;
+    int dfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return -1;
+    DIR *d = fdopendir(dfd);
+    if (!d) {
+        close(dfd);
+        return -1;
+    }
+    int had_err = 0;
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
         if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-        char child[PATH_MAX];
-        if (strlen(path) + 1 + strlen(de->d_name) >= sizeof(child)) {
-            closedir(d);
-            errno = ENAMETOOLONG;
-            return -1;
-        }
-        snprintf(child, sizeof(child), "%s/%s", path, de->d_name);
-        if (remove_recursive(child, depth + 1) != 0) {
-            closedir(d);
-            return -1;
+        if (remove_at_recursive(dirfd(d), de->d_name, depth + 1, NULL) != 0) {
+            had_err = 1;
         }
     }
     closedir(d);
-    return rmdir(path);
+    if (rmdir(path) != 0 && errno != ENOENT) {
+        had_err = 1;
+    }
+    return had_err ? -1 : 0;
 }
 
 static int copy_file_data(const char *src, const char *dst, const struct stat *src_st) {
@@ -7924,26 +8243,80 @@ static void handle_api_files_op(const char *body, DynBuf *resp, int *http_code) 
     db_append(resp, "{\"ok\":false,\"err\":\"unknown_file_op\"}");
 }
 
-/* ---- Native Fast Hibernator (/api/hib/state, /api/hib/now) ---- */
-static void scan_running_user_pkgs(char out[][MAX_PKG_LEN], int *cnt, int max_n) {
+/* ---- Native Fast Hibernator (/api/hib/state, /api/hib/now, screen-off auto-trigger) ---- */
+static int is_pid_cgroup_frozen(uid_t uid, int pid) {
+    return is_cgroup_frozen(uid, pid);
+}
+
+typedef struct {
+    char pkg[MAX_PKG_LEN];
+    int pid_count;
+    int all_frozen;
+} RunningPkgFreeze;
+
+static int load_hib_targets(char (*targets)[MAX_PKG_LEN], int max_n) {
+    int tcnt = 0;
+    FILE *hf = fopen(HIBLIST_PATH, "r");
+    if (!hf || !targets) return 0;
+    char line[256];
+    while (fgets(line, sizeof(line), hf) && tcnt < max_n) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#' || *p == '\n' || *p == '\0') continue;
+        char *hash = strchr(p, '#');
+        if (hash) *hash = '\0';
+        char *end = p + strlen(p);
+        while (end > p && (end[-1] == '\n' || end[-1] == '\r' || end[-1] == ' ' || end[-1] == '\t')) {
+            *--end = '\0';
+        }
+        if (is_valid_pkg_name(p)) snprintf(targets[tcnt++], MAX_PKG_LEN, "%s", p);
+    }
+    fclose(hf);
+    return tcnt;
+}
+
+static void scan_running_user_pkgs_freeze(RunningPkgFreeze *out, int *cnt, int max_n,
+                                          int check_freeze,
+                                          const char (*filter_targets)[MAX_PKG_LEN],
+                                          int filter_cnt) {
     *cnt = 0;
     DIR *pd = opendir("/proc");
     if (!pd) return;
     struct dirent *de;
-    while ((de = readdir(pd)) != NULL && *cnt < max_n) {
-        if (!isdigit((unsigned char)de->d_name[0])) continue;
+    while ((de = readdir(pd)) != NULL) {
+        const char *dn = de->d_name;
+        if (!isdigit((unsigned char)dn[0])) continue;
+        int all_dig = 1;
+        for (const char *q = dn; *q; q++) {
+            if (!isdigit((unsigned char)*q)) { all_dig = 0; break; }
+        }
+        if (!all_dig) continue;
+        int pid = atoi(dn);
+        if (pid <= 1) continue;
+
         char path[96], stline[64], cmd[160];
-        snprintf(path, sizeof(path), "/proc/%s/status", de->d_name);
+        snprintf(path, sizeof(path), "/proc/%s/status", dn);
         FILE *sf = fopen(path, "r");
         if (!sf) continue;
+        char state_ch = '\0';
         long uid_v = -1;
+        int got_state = 0, got_uid = 0;
         while (fgets(stline, sizeof(stline), sf)) {
-            if (strncmp(stline, "Uid:", 4) == 0) { uid_v = atol(stline + 4); break; }
+            if (!got_state && strncmp(stline, "State:", 6) == 0) {
+                const char *sp = stline + 6;
+                while (*sp == ' ' || *sp == '\t') sp++;
+                state_ch = *sp;
+                got_state = 1;
+            } else if (!got_uid && strncmp(stline, "Uid:", 4) == 0) {
+                uid_v = atol(stline + 4);
+                got_uid = 1;
+            }
+            if (got_state && got_uid) break;
         }
         fclose(sf);
-        if (uid_v < 10000) continue;
+        if (state_ch == 'Z' || state_ch == 'X' || uid_v < 10000) continue;
 
-        snprintf(path, sizeof(path), "/proc/%s/cmdline", de->d_name);
+        snprintf(path, sizeof(path), "/proc/%s/cmdline", dn);
         int fd = open(path, O_RDONLY);
         if (fd < 0) continue;
         ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
@@ -7953,13 +8326,128 @@ static void scan_running_user_pkgs(char out[][MAX_PKG_LEN], int *cnt, int max_n)
         char *col = strchr(cmd, ':');
         if (col) *col = '\0';
         if (!is_valid_pkg_name(cmd)) continue;
-        int dup = 0;
-        for (int i = 0; i < *cnt; i++) {
-            if (strcmp(out[i], cmd) == 0) { dup = 1; break; }
+
+        if (filter_targets && filter_cnt > 0) {
+            int match = 0;
+            for (int t = 0; t < filter_cnt; t++) {
+                if (strcmp(filter_targets[t], cmd) == 0) { match = 1; break; }
+            }
+            if (!match) continue;
         }
-        if (!dup) snprintf(out[(*cnt)++], MAX_PKG_LEN, "%s", cmd);
+
+        int idx = -1;
+        for (int i = 0; i < *cnt; i++) {
+            if (strcmp(out[i].pkg, cmd) == 0) { idx = i; break; }
+        }
+        if (idx < 0) {
+            if (*cnt >= max_n) continue;
+            idx = (*cnt)++;
+            snprintf(out[idx].pkg, MAX_PKG_LEN, "%s", cmd);
+            out[idx].pid_count = 0;
+            out[idx].all_frozen = 1;
+        }
+        out[idx].pid_count++;
+        if (check_freeze && out[idx].all_frozen) {
+            if (!is_pid_cgroup_frozen((uid_t)uid_v, pid)) {
+                out[idx].all_frozen = 0;
+            }
+        }
     }
     closedir(pd);
+}
+
+static void scan_running_user_pkgs(char out[][MAX_PKG_LEN], int *cnt, int max_n) {
+    *cnt = 0;
+    RunningPkgFreeze *tmp = calloc((size_t)max_n, sizeof(RunningPkgFreeze));
+    if (!tmp) return;
+    int rcnt = 0;
+    scan_running_user_pkgs_freeze(tmp, &rcnt, max_n, 0, NULL, 0);
+    for (int i = 0; i < rcnt && i < max_n; i++) {
+        snprintf(out[i], MAX_PKG_LEN, "%s", tmp[i].pkg);
+    }
+    *cnt = rcnt;
+    free(tmp);
+}
+
+static int has_unfrozen_hib_target(void) {
+    char (*targets)[MAX_PKG_LEN] = calloc(256, MAX_PKG_LEN);
+    if (!targets) return 1;
+    int raw_cnt = load_hib_targets(targets, 256);
+    int tcnt = 0;
+    for (int i = 0; i < raw_cnt; i++) {
+        if (!is_protected_pkg(targets[i], g_hw_ptr)) {
+            if (tcnt != i) snprintf(targets[tcnt], MAX_PKG_LEN, "%s", targets[i]);
+            tcnt++;
+        }
+    }
+    if (tcnt == 0) {
+        free(targets);
+        return 0;
+    }
+
+    int found_unfrozen = 0;
+    DIR *pd = opendir("/proc");
+    if (pd) {
+        struct dirent *de;
+        while ((de = readdir(pd)) != NULL) {
+            const char *dn = de->d_name;
+            if (!isdigit((unsigned char)dn[0])) continue;
+            int all_dig = 1;
+            for (const char *q = dn; *q; q++) {
+                if (!isdigit((unsigned char)*q)) { all_dig = 0; break; }
+            }
+            if (!all_dig) continue;
+            int pid = atoi(dn);
+            if (pid <= 1) continue;
+
+            char path[96], stline[64], cmd[160];
+            snprintf(path, sizeof(path), "/proc/%s/status", dn);
+            FILE *sf = fopen(path, "r");
+            if (!sf) continue;
+            char state_ch = '\0';
+            long uid_v = -1;
+            int got_state = 0, got_uid = 0;
+            while (fgets(stline, sizeof(stline), sf)) {
+                if (!got_state && strncmp(stline, "State:", 6) == 0) {
+                    const char *sp = stline + 6;
+                    while (*sp == ' ' || *sp == '\t') sp++;
+                    state_ch = *sp;
+                    got_state = 1;
+                } else if (!got_uid && strncmp(stline, "Uid:", 4) == 0) {
+                    uid_v = atol(stline + 4);
+                    got_uid = 1;
+                }
+                if (got_state && got_uid) break;
+            }
+            fclose(sf);
+            if (state_ch == 'Z' || state_ch == 'X' || uid_v < 10000) continue;
+
+            snprintf(path, sizeof(path), "/proc/%s/cmdline", dn);
+            int fd = open(path, O_RDONLY);
+            if (fd < 0) continue;
+            ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
+            close(fd);
+            if (n <= 0) continue;
+            cmd[n] = '\0';
+            char *col = strchr(cmd, ':');
+            if (col) *col = '\0';
+            if (!is_valid_pkg_name(cmd)) continue;
+
+            int match = 0;
+            for (int i = 0; i < tcnt; i++) {
+                if (strcmp(targets[i], cmd) == 0) { match = 1; break; }
+            }
+            if (!match) continue;
+
+            if (!is_pid_cgroup_frozen((uid_t)uid_v, pid)) {
+                found_unfrozen = 1;
+                break;
+            }
+        }
+        closedir(pd);
+    }
+    free(targets);
+    return found_unfrozen;
 }
 
 static void handle_api_hib_state(int force, DynBuf *resp) {
@@ -8050,48 +8538,66 @@ static void handle_api_hib_state(int force, DynBuf *resp) {
     free(running);
 }
 
-static void handle_api_hib_now(const char *body, DynBuf *resp) {
+typedef struct {
+    const char *pkg;
+    int is_soft;
+    int sdk_v;
+    int rc;
+} HibStopJob;
+
+static void *hib_stop_worker_fn(void *arg) {
+    HibStopJob *job = (HibStopJob *)arg;
+    if (!job || !job->pkg || g_stop) {
+        if (job) job->rc = -1;
+        return NULL;
+    }
+    int rc;
+    if (job->is_soft) {
+        rc = run_am_arg2(job->sdk_v >= 35 ? "stop-app" : "kill", job->pkg, NULL);
+        if (rc == 0 && !g_stop) {
+            run_am_arg2("make-uid-idle", job->pkg, NULL);
+            if (!g_stop) run_am_arg2("set-inactive", job->pkg, "true");
+        }
+    } else {
+        rc = run_am_arg2("force-stop", job->pkg, NULL);
+    }
+    job->rc = rc;
+    return NULL;
+}
+
+static void run_hibernation_sweep(const FlowConfig *cfg_in, const char *req_mode,
+                                  int skip_frozen, DynBuf *resp) {
+    pthread_mutex_lock(&g_hib_mu);
     struct timespec ts0, ts1;
     clock_gettime(CLOCK_MONOTONIC, &ts0);
     refresh_home_ime_cached(0);
 
     FlowConfig lcfg;
-    maybe_reload_config(&lcfg, 1);
-    char req_mode[16] = {0};
-    if (body && body[0]) json_get_str(body, "mode", req_mode, sizeof(req_mode));
-    const char *mode = (strcmp(req_mode, "soft") == 0 || strcmp(req_mode, "deep") == 0)
+    const FlowConfig *use_cfg = cfg_in;
+    if (!use_cfg) {
+        maybe_reload_config(&lcfg, 1);
+        use_cfg = &lcfg;
+    }
+    const char *mode = (req_mode && (strcmp(req_mode, "soft") == 0 || strcmp(req_mode, "deep") == 0))
                            ? req_mode
-                           : lcfg.hibernator_mode;
+                           : use_cfg->hibernator_mode;
     int is_soft = (strcmp(mode, "soft") == 0);
     const char *eff_mode = is_soft ? "soft" : "deep";
 
     char (*targets)[MAX_PKG_LEN] = calloc(256, MAX_PKG_LEN);
-    char (*running)[MAX_PKG_LEN] = calloc(256, MAX_PKG_LEN);
-    int tcnt = 0, rcnt = 0;
+    RunningPkgFreeze *running = calloc(256, sizeof(RunningPkgFreeze));
+    int tcnt = targets ? load_hib_targets(targets, 256) : 0;
+    int rcnt = 0;
 
-    FILE *hf = fopen(HIBLIST_PATH, "r");
-    if (hf && targets) {
-        char line[256];
-        while (fgets(line, sizeof(line), hf) && tcnt < 256) {
-            char *p = line;
-            while (*p == ' ' || *p == '\t') p++;
-            if (*p == '#' || *p == '\n' || *p == '\0') continue;
-            char *hash = strchr(p, '#');
-            if (hash) *hash = '\0';
-            char *end = p + strlen(p);
-            while (end > p && (end[-1] == '\n' || end[-1] == '\r' || end[-1] == ' ' || end[-1] == '\t')) {
-                *--end = '\0';
-            }
-            if (is_valid_pkg_name(p)) snprintf(targets[tcnt++], MAX_PKG_LEN, "%s", p);
-        }
+    if (running && tcnt > 0) {
+        scan_running_user_pkgs_freeze(running, &rcnt, 256, skip_frozen,
+                                      (const char (*)[MAX_PKG_LEN])targets, tcnt);
     }
-    if (hf) fclose(hf);
-    if (running) scan_running_user_pkgs(running, &rcnt, 256);
 
     /* Foreground + visible/PiP/split-screen app packages */
     char fg_pkgs[32][MAX_PKG_LEN];
     int fg_cnt = 0;
-    if (is_screen_on(g_hw_ptr) && g_hw_ptr && g_hw_ptr->top_app_procs[0]) {
+    if (rcnt > 0 && is_screen_on(g_hw_ptr) && g_hw_ptr && g_hw_ptr->top_app_procs[0]) {
         FILE *tf = fopen(g_hw_ptr->top_app_procs, "r");
         if (tf) {
             char pstr[32];
@@ -8116,20 +8622,47 @@ static void handle_api_hib_now(const char *body, DynBuf *resp) {
         }
     }
 
-    int any_candidate_running = 0;
-    for (int i = 0; i < tcnt && !any_candidate_running; i++) {
-        for (int j = 0; j < rcnt; j++) {
-            if (strcmp(targets[i], running[j]) == 0) {
-                any_candidate_running = 1;
-                break;
-            }
+    int hibernated = 0, failed = 0, skipped_fg = 0, skipped_media = 0;
+    int skipped_frozen = 0, already_idle = 0;
+    const char *cands[256];
+    int cand_cnt = 0;
+
+    for (int i = 0; i < tcnt; i++) {
+        const char *pkg = targets[i];
+        if (is_protected_pkg(pkg, g_hw_ptr)) {
+            skipped_fg++;
+            continue;
         }
+        int is_fg = 0;
+        for (int k = 0; k < fg_cnt; k++) {
+            if (strcmp(fg_pkgs[k], pkg) == 0) { is_fg = 1; break; }
+        }
+        if (is_fg) {
+            skipped_fg++;
+            continue;
+        }
+        int ridx = -1;
+        for (int j = 0; j < rcnt; j++) {
+            if (strcmp(running[j].pkg, pkg) == 0) { ridx = j; break; }
+        }
+        if (ridx < 0 || running[ridx].pid_count <= 0) {
+            already_idle++;
+            continue;
+        }
+        int is_frozen = (running[ridx].pid_count >= 1 && running[ridx].all_frozen) ? 1 : 0;
+        if (skip_frozen && is_frozen) {
+            skipped_frozen++;
+            continue;
+        }
+        cands[cand_cnt++] = pkg;
     }
 
-    /* Only pay dumpsys media_session IPC cost if skip_media is ON and >=1 listed app is running. */
-    char med_pkgs[16][MAX_PKG_LEN];
-    int med_cnt = 0;
-    if (any_candidate_running && lcfg.hibernator_skip_media) {
+    /* Only pay dumpsys media_session IPC cost if skip_media is ON and >=1 stoppable candidate exists. */
+    const char *to_stop[256];
+    int stop_cnt = 0;
+    if (cand_cnt > 0 && use_cfg->hibernator_skip_media) {
+        char med_pkgs[16][MAX_PKG_LEN];
+        int med_cnt = 0;
         DynBuf ms;
         db_init(&ms, 2048);
         char *argv[] = {"dumpsys", "media_session", NULL};
@@ -8163,81 +8696,43 @@ static void handle_api_hib_now(const char *body, DynBuf *resp) {
             }
         }
         db_free(&ms);
+        for (int i = 0; i < cand_cnt; i++) {
+            int is_med = 0;
+            for (int k = 0; k < med_cnt; k++) {
+                if (strcmp(med_pkgs[k], cands[i]) == 0) { is_med = 1; break; }
+            }
+            if (is_med) skipped_media++;
+            else to_stop[stop_cnt++] = cands[i];
+        }
+    } else {
+        for (int i = 0; i < cand_cnt; i++) to_stop[stop_cnt++] = cands[i];
     }
 
-    int hibernated = 0, failed = 0, skipped_fg = 0, skipped_media = 0, already_idle = 0;
-    const char *to_stop[256];
-    int stop_cnt = 0;
-
-    for (int i = 0; i < tcnt; i++) {
-        const char *pkg = targets[i];
-        if (is_protected_pkg(pkg, g_hw_ptr)) {
-            skipped_fg++;
-            continue;
-        }
-        int is_fg = 0;
-        for (int k = 0; k < fg_cnt; k++) {
-            if (strcmp(fg_pkgs[k], pkg) == 0) { is_fg = 1; break; }
-        }
-        if (is_fg) {
-            skipped_fg++;
-            continue;
-        }
-        int is_med = 0;
-        for (int k = 0; k < med_cnt; k++) {
-            if (strcmp(med_pkgs[k], pkg) == 0) { is_med = 1; break; }
-        }
-        if (is_med) {
-            skipped_media++;
-            continue;
-        }
-        int is_run = 0;
-        for (int j = 0; j < rcnt; j++) {
-            if (strcmp(running[j], pkg) == 0) { is_run = 1; break; }
-        }
-        if (!is_run) {
-            already_idle++;
-            continue;
-        }
-        to_stop[stop_cnt++] = pkg;
-    }
-
-    /* Run up to 4 concurrent workers so deep hibernation completes in ~150-350ms total. */
+    /* Run up to 4 concurrent worker threads (each execs am with 15s cap) so lock_fd/sockets never leak. */
     if (!g_test_ipc_mode && stop_cnt > 0) {
         int sdk_v = g_hw_ptr ? g_hw_ptr->sdk_int : 35;
         int idx = 0;
-        while (idx < stop_cnt) {
+        while (idx < stop_cnt && !g_stop) {
             int batch = stop_cnt - idx;
             if (batch > 4) batch = 4;
-            pid_t wpids[4] = {-1, -1, -1, -1};
+            pthread_t ths[4];
+            int created[4] = {0, 0, 0, 0};
+            HibStopJob jobs[4];
             for (int b = 0; b < batch; b++) {
-                const char *pkg = to_stop[idx + b];
-                pid_t p = fork();
-                if (p == 0) {
-                    int rc;
-                    if (is_soft) {
-                        rc = run_am_arg2(sdk_v >= 35 ? "stop-app" : "kill", pkg, NULL);
-                        if (rc == 0) {
-                            run_am_arg2("make-uid-idle", pkg, NULL);
-                            run_am_arg2("set-inactive", pkg, "true");
-                        }
-                    } else {
-                        rc = run_am_arg2("force-stop", pkg, NULL);
-                    }
-                    _exit(rc == 0 ? 0 : 1);
+                jobs[b].pkg = to_stop[idx + b];
+                jobs[b].is_soft = is_soft;
+                jobs[b].sdk_v = sdk_v;
+                jobs[b].rc = -1;
+                if (pthread_create(&ths[b], NULL, hib_stop_worker_fn, &jobs[b]) == 0) {
+                    created[b] = 1;
+                } else {
+                    hib_stop_worker_fn(&jobs[b]);
                 }
-                wpids[b] = p;
             }
             for (int b = 0; b < batch; b++) {
-                if (wpids[b] > 0) {
-                    int st = 0;
-                    while (waitpid(wpids[b], &st, 0) < 0 && errno == EINTR) {
-                    }
-                    if (WIFEXITED(st) && WEXITSTATUS(st) == 0) hibernated++;
-                    else failed++;
-                } else {
-                    failed++;
-                }
+                if (created[b]) pthread_join(ths[b], NULL);
+                if (jobs[b].rc == 0) hibernated++;
+                else failed++;
             }
             idx += batch;
         }
@@ -8245,7 +8740,7 @@ static void handle_api_hib_now(const char *body, DynBuf *resp) {
         hibernated = stop_cnt;
     }
 
-    if (!g_test_ipc_mode) {
+    if (!g_test_ipc_mode && (!skip_frozen || hibernated > 0)) {
         char tmp_hl[192];
         snprintf(tmp_hl, sizeof(tmp_hl), "%s.tmp", HIB_LAST_PATH);
         FILE *lf = fopen(tmp_hl, "w");
@@ -8260,14 +8755,35 @@ static void handle_api_hib_now(const char *body, DynBuf *resp) {
 
     clock_gettime(CLOCK_MONOTONIC, &ts1);
     long elapsed_ms = (long)(timespec_diff_sec(&ts1, &ts0) * 1000.0 + 0.5);
-    db_printf(resp,
-              "{\"ok\":true,\"mode\":\"%s\",\"hibernated\":%d,\"failed\":%d,"
-              "\"skipped_fg\":%d,\"skipped_media\":%d,\"already_idle\":%d,"
-              "\"total_listed\":%d,\"elapsed_ms\":%ld}",
-              eff_mode, hibernated, failed, skipped_fg, skipped_media,
-              already_idle, tcnt, elapsed_ms);
+    if (resp) {
+        db_printf(resp,
+                  "{\"ok\":true,\"mode\":\"%s\",\"hibernated\":%d,\"failed\":%d,"
+                  "\"skipped_fg\":%d,\"skipped_media\":%d,\"skipped_frozen\":%d,"
+                  "\"already_idle\":%d,\"total_listed\":%d,\"elapsed_ms\":%ld}",
+                  eff_mode, hibernated, failed, skipped_fg, skipped_media,
+                  skipped_frozen, already_idle, tcnt, elapsed_ms);
+    }
     free(targets);
     free(running);
+    pthread_mutex_unlock(&g_hib_mu);
+}
+
+static void handle_api_hib_now(const char *body, DynBuf *resp) {
+    char req_mode[16] = {0};
+    if (body && body[0]) json_get_str(body, "mode", req_mode, sizeof(req_mode));
+    run_hibernation_sweep(NULL, req_mode[0] ? req_mode : NULL, 0, resp);
+}
+
+static void *auto_hib_thread_fn(void *arg) {
+    FlowConfig *hcfg = (FlowConfig *)arg;
+    if (!hcfg) return NULL;
+    FlowConfig cfg = *hcfg;
+    free(hcfg);
+    set_thread_bg_prio();
+    if (!g_stop) {
+        run_hibernation_sweep(&cfg, NULL, 1, NULL);
+    }
+    return NULL;
 }
 
 static void run_cached_ctl_get(IpcCache *cache, const char *ctl_cmd, int force, DynBuf *resp, int *http_code) {
@@ -8458,7 +8974,7 @@ static void handle_api_ctl(const char *body, DynBuf *resp, int *http_code) {
         "game_toggle", "game_profile", "game_downscale",
         "hibernate_toggle", "freeze_toggle", "doze_wl_toggle",
         "test_bypass", "charge_full_once", "maintenance",
-        "export_config", "import_config", "apply_overlays",
+        "export_config", "import_config", "export_error_log", "apply_overlays",
         "clear_app_cache", "export_apk",
         "firewall_toggle", "firewall_apply",
         "adblock_apply", "adblock_update", "adblock_whitelist",
@@ -8509,7 +9025,9 @@ static void handle_api_ctl(const char *body, DynBuf *resp, int *http_code) {
     int need_wake = (strcmp(cmd, "set_conf") == 0 || strcmp(cmd, "charge_full_once") == 0 ||
                      strcmp(cmd, "game_toggle") == 0 || strcmp(cmd, "game_profile") == 0 ||
                      strcmp(cmd, "restore_flow_kernel") == 0 || strcmp(cmd, "set_kernel") == 0 ||
-                     strcmp(cmd, "set_kcal") == 0 || strcmp(cmd, "import_config") == 0);
+                     strcmp(cmd, "set_kcal") == 0 || strcmp(cmd, "import_config") == 0 ||
+                     strcmp(cmd, "adblock_apply") == 0 || strcmp(cmd, "adblock_update") == 0 ||
+                     strcmp(cmd, "adblock_whitelist") == 0);
 
     pthread_mutex_t *mu = is_heavy ? &g_heavy_ctl_mu : &g_ctl_mu;
     pthread_mutex_lock(mu);
@@ -8538,7 +9056,8 @@ static void handle_api_ctl(const char *body, DynBuf *resp, int *http_code) {
     } else if (strcmp(cmd, "doze_wl_toggle") == 0) {
         ipc_invalidate_caches("doze");
     } else if (strcmp(cmd, "clear_app_cache") == 0 || strcmp(cmd, "export_apk") == 0 ||
-               strcmp(cmd, "export_config") == 0 || strcmp(cmd, "maintenance") == 0) {
+               strcmp(cmd, "export_config") == 0 || strcmp(cmd, "export_error_log") == 0 ||
+               strcmp(cmd, "maintenance") == 0) {
         ipc_invalidate_caches("storage");
     } else if (strcmp(cmd, "firewall_toggle") == 0 || strcmp(cmd, "firewall_apply") == 0) {
         ipc_invalidate_caches("firewall");
@@ -8549,7 +9068,11 @@ static void handle_api_ctl(const char *body, DynBuf *resp, int *http_code) {
         ipc_invalidate_caches("appctrl");
     } else if (strcmp(cmd, "set_conf") == 0 && acnt >= 1) {
         if (strcmp(args[0], "firewall_enabled") == 0) ipc_invalidate_caches("firewall");
-        else if (strcmp(args[0], "adblock_enabled") == 0) ipc_invalidate_caches("adblock");
+        else if (strcmp(args[0], "adblock_enabled") == 0 ||
+                 strcmp(args[0], "adblock_mode") == 0 ||
+                 strcmp(args[0], "adblock_dns_host") == 0) {
+            ipc_invalidate_caches("adblock");
+        }
     }
 
     if (need_wake) {
@@ -8643,23 +9166,29 @@ static char *read_file_alloc_bounded(const char *path, size_t max_bytes, size_t 
     return buf;
 }
 
-static void run_meta_sync_blocking(void) {
+static void run_meta_sync_blocking(int if_changed) {
     DynBuf out;
     db_init(&out, 256);
-    char *argv[] = {"sh", CTL_BIN_PATH, "sync_app_meta", NULL};
-    run_exec_capture("/system/bin/sh", argv, &out);
+    if (if_changed) {
+        char *argv[] = {"sh", CTL_BIN_PATH, "sync_app_meta", "if_changed", NULL};
+        run_exec_capture("/system/bin/sh", argv, &out);
+    } else {
+        char *argv[] = {"sh", CTL_BIN_PATH, "sync_app_meta", NULL};
+        run_exec_capture("/system/bin/sh", argv, &out);
+    }
     db_free(&out);
 }
 
 static void *meta_warmup_thread_fn(void *arg) {
     (void)arg;
+    set_thread_bg_prio();
     for (int i = 0; i < 30 && !g_stop; i++) {
         struct timespec req = {0, 100000000L};
         nanosleep(&req, NULL);
     }
     if (!g_stop) {
         pthread_mutex_lock(&g_meta_mu);
-        run_meta_sync_blocking();
+        run_meta_sync_blocking(1);
         pthread_mutex_unlock(&g_meta_mu);
     }
     return NULL;
@@ -8678,7 +9207,7 @@ static void handle_api_app_meta(int force, DynBuf *resp) {
             }
             if (!raw || raw[0] != '{') {
                 free(raw);
-                run_meta_sync_blocking();
+                run_meta_sync_blocking(0);
                 raw = read_file_alloc_bounded(APP_LABELS_PATH, 1024 * 1024, &flen);
             }
             pthread_mutex_unlock(&g_meta_mu);
@@ -9178,6 +9707,7 @@ static void scan_one_disk_app(DiskScanCtx *ctx, int idx) {
 
 static void *disk_scan_worker(void *arg) {
     DiskScanCtx *ctx = (DiskScanCtx *)arg;
+    set_thread_bg_prio();
     for (;;) {
         pthread_mutex_lock(&ctx->mu);
         int idx = ctx->next_idx++;
@@ -10311,19 +10841,55 @@ static unsigned long long measure_path_bytes_fast(const char *cp) {
     return b;
 }
 
-static int clear_dir_contents_native(const char *dir, unsigned long long *freed_b, int *err_cnt) {
-    DIR *d = opendir(dir);
-    if (!d) return 0;
+static int clear_dir_contents_at(int root_fd, const char *sub,
+                                 unsigned long long *freed_b, int *err_cnt) {
+    if (root_fd < 0 || !sub || !sub[0]) return 0;
+    int dfd = openat(root_fd, sub, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return 0;
+    DIR *d = fdopendir(dfd);
+    if (!d) {
+        close(dfd);
+        return 0;
+    }
     int did_any = 0;
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
         if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-        char child[PATH_MAX];
-        if (strlen(dir) + 1 + strlen(de->d_name) >= sizeof(child)) continue;
-        snprintf(child, sizeof(child), "%s/%s", dir, de->d_name);
-        unsigned long long csz = measure_path_bytes_fast(child);
-        if (remove_recursive(child, 0) == 0) {
+        unsigned long long csz = 0ULL;
+        int rc = remove_at_recursive(dirfd(d), de->d_name, 0, &csz);
+        if (csz > 0ULL) {
             if (freed_b) *freed_b += csz;
+            did_any = 1;
+        }
+        if (rc == 0) {
+            did_any = 1;
+        } else if (err_cnt) {
+            (*err_cnt)++;
+        }
+    }
+    closedir(d);
+    return did_any;
+}
+
+static int clear_dir_contents_native(const char *dir, unsigned long long *freed_b, int *err_cnt) {
+    int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return 0;
+    DIR *d = fdopendir(dfd);
+    if (!d) {
+        close(dfd);
+        return 0;
+    }
+    int did_any = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        unsigned long long csz = 0ULL;
+        int rc = remove_at_recursive(dirfd(d), de->d_name, 0, &csz);
+        if (csz > 0ULL) {
+            if (freed_b) *freed_b += csz;
+            did_any = 1;
+        }
+        if (rc == 0) {
             did_any = 1;
         } else if (err_cnt) {
             (*err_cnt)++;
@@ -10337,6 +10903,14 @@ static int is_cache_skip_pkg(const char *pkg) {
     return (!pkg || !pkg[0] || strcmp(pkg, "android") == 0 || strcmp(pkg, COMPANION_PKG) == 0);
 }
 
+static int open_trusted_root_with_fallback(const char *primary, const char *fallback) {
+    int fd = open(primary, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0 && (errno == ELOOP || errno == ENOTDIR) && fallback && fallback[0]) {
+        fd = open(fallback, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    }
+    return fd;
+}
+
 static void clear_one_pkg_cache_dirs(const char *pkg, const StorageVol *vols, int nvols,
                                      char *const *run_pkgs, int run_cnt,
                                      unsigned long long *freed_b, int *deleted, int *failed) {
@@ -10347,30 +10921,28 @@ static void clear_one_pkg_cache_dirs(const char *pkg, const StorageVol *vols, in
     const char *kp = pkg;
     int is_run = (run_cnt > 0 && run_pkgs &&
                   bsearch(&kp, run_pkgs, (size_t)run_cnt, sizeof(char *), cmp_str_ptr) != NULL);
-    char roots[MAX_STOR_VOLS + 2][PATH_MAX];
+    char scan_roots[MAX_STOR_VOLS + 2][PATH_MAX];
     int clear_code[MAX_STOR_VOLS + 2];
     int nroots = 0;
-    snprintf(roots[nroots], PATH_MAX, "/data/user/0/%s", pkg);
+    snprintf(scan_roots[nroots], PATH_MAX, "/data/user/0");
     clear_code[nroots++] = !is_run;
-    snprintf(roots[nroots], PATH_MAX, "/data/user_de/0/%s", pkg);
+    snprintf(scan_roots[nroots], PATH_MAX, "/data/user_de/0");
     clear_code[nroots++] = !is_run;
     for (int v = 0; v < nvols && nroots < MAX_STOR_VOLS + 2; v++) {
-        snprintf(roots[nroots], PATH_MAX, "%s/Android/data/%s", vols[v].path, pkg);
+        snprintf(scan_roots[nroots], PATH_MAX, "%s/Android/data", vols[v].path);
         clear_code[nroots++] = 0;
     }
     int pkg_err = 0, pkg_hit = 0;
     for (int i = 0; i < nroots; i++) {
-        char cd[PATH_MAX];
-        struct stat st;
-        if (snprintf(cd, sizeof(cd), "%s/cache", roots[i]) < (int)sizeof(cd) &&
-            lstat(cd, &st) == 0 && S_ISDIR(st.st_mode)) {
-            if (clear_dir_contents_native(cd, freed_b, &pkg_err)) pkg_hit = 1;
-        }
-        if (clear_code[i] &&
-            snprintf(cd, sizeof(cd), "%s/code_cache", roots[i]) < (int)sizeof(cd) &&
-            lstat(cd, &st) == 0 && S_ISDIR(st.st_mode)) {
-            if (clear_dir_contents_native(cd, freed_b, &pkg_err)) pkg_hit = 1;
-        }
+        int rfd = open_trusted_root_with_fallback(
+            scan_roots[i], strcmp(scan_roots[i], "/data/user/0") == 0 ? "/data/data" : NULL);
+        if (rfd < 0) continue;
+        int afd = openat(rfd, pkg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        close(rfd);
+        if (afd < 0) continue;
+        if (clear_dir_contents_at(afd, "cache", freed_b, &pkg_err)) pkg_hit = 1;
+        if (clear_code[i] && clear_dir_contents_at(afd, "code_cache", freed_b, &pkg_err)) pkg_hit = 1;
+        close(afd);
     }
     if (pkg_hit && deleted) (*deleted)++;
     if (pkg_err > 0 && failed) (*failed)++;
@@ -10405,32 +10977,28 @@ static void native_clear_app_cache(char (*pkgs)[PATH_MAX], int pkcnt, int clear_
     }
 
     for (int r = 0; r < nroots; r++) {
-        DIR *rd = opendir(scan_roots[r]);
-        if (!rd) continue;
+        int rfd = open_trusted_root_with_fallback(
+            scan_roots[r], strcmp(scan_roots[r], "/data/user/0") == 0 ? "/data/data" : NULL);
+        if (rfd < 0) continue;
+        DIR *rd = fdopendir(rfd);
+        if (!rd) {
+            close(rfd);
+            continue;
+        }
         struct dirent *de;
         while ((de = readdir(rd)) != NULL) {
             if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
             if (is_cache_skip_pkg(de->d_name) || !is_valid_pkg_name(de->d_name)) continue;
-            char appd[PATH_MAX];
-            if (strlen(scan_roots[r]) + 1 + strlen(de->d_name) >= sizeof(appd)) continue;
-            snprintf(appd, sizeof(appd), "%s/%s", scan_roots[r], de->d_name);
-            struct stat st;
-            if (lstat(appd, &st) != 0 || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) continue;
+            int afd = openat(dirfd(rd), de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (afd < 0) continue;
 
             const char *kp = de->d_name;
             int is_run = (run_cnt > 0 && run_pkgs &&
                           bsearch(&kp, run_pkgs, (size_t)run_cnt, sizeof(char *), cmp_str_ptr) != NULL);
             int perr = 0, phit = 0;
-            char cd[PATH_MAX];
-            if (snprintf(cd, sizeof(cd), "%s/cache", appd) < (int)sizeof(cd) &&
-                lstat(cd, &st) == 0 && S_ISDIR(st.st_mode)) {
-                if (clear_dir_contents_native(cd, freed_b, &perr)) phit = 1;
-            }
-            if (allow_code[r] && !is_run &&
-                snprintf(cd, sizeof(cd), "%s/code_cache", appd) < (int)sizeof(cd) &&
-                lstat(cd, &st) == 0 && S_ISDIR(st.st_mode)) {
-                if (clear_dir_contents_native(cd, freed_b, &perr)) phit = 1;
-            }
+            if (clear_dir_contents_at(afd, "cache", freed_b, &perr)) phit = 1;
+            if (allow_code[r] && !is_run && clear_dir_contents_at(afd, "code_cache", freed_b, &perr)) phit = 1;
+            close(afd);
             if (phit && deleted) (*deleted)++;
             if (perr > 0 && failed) (*failed)++;
         }
@@ -10594,6 +11162,7 @@ static void record_f2fs_gc_last(long start_seg, long end_seg, const char *status
 
 static void *f2fs_idle_gc_thread_fn(void *arg) {
     (void)arg;
+    set_thread_bg_prio();
     pthread_mutex_lock(&g_f2fs_gc_mu);
     if (g_f2fs_gc_busy || !g_hw_ptr || !g_hw_ptr->f2fs_available || !g_hw_ptr->f2fs_sysfs_dir[0]) {
         pthread_mutex_unlock(&g_f2fs_gc_mu);
@@ -10686,8 +11255,104 @@ static void recover_stale_runtime_guards(const HwCaps *hc) {
     }
 }
 
+typedef struct {
+    int target_fd;
+    int redir_fd;
+    ino_t redir_ino;
+    dev_t redir_dev;
+} AdblockSusfsPin;
+
+static void close_adblock_susfs_pin(AdblockSusfsPin *pin) {
+    if (!pin) return;
+    if (pin->target_fd >= 0) { close(pin->target_fd); pin->target_fd = -1; }
+    if (pin->redir_fd >= 0) { close(pin->redir_fd); pin->redir_fd = -1; }
+    pin->redir_ino = 0;
+    pin->redir_dev = 0;
+}
+
+static int refresh_susfs_hosts_redirect(const char *target_path, const char *redir_path) {
+    static const char *const ksu_susfs_bins[] = {
+        "/data/adb/ksu/bin/ksu_susfs",
+        "/data/adb/ap/bin/ksu_susfs",
+        "/system/bin/ksu_susfs",
+        NULL
+    };
+    for (int i = 0; ksu_susfs_bins[i]; i++) {
+        if (access(ksu_susfs_bins[i], X_OK) == 0) {
+            char *argv[] = {(char *)ksu_susfs_bins[i], "add_open_redirect",
+                            (char *)target_path, (char *)redir_path, "1", NULL};
+            if (run_exec_capture_timeout(ksu_susfs_bins[i], argv, NULL, 8) == 0) return 0;
+        }
+    }
+    static const char *const ksud_bins[] = {
+        "/data/adb/ksud",
+        "/data/adb/ksu/bin/ksud",
+        NULL
+    };
+    for (int i = 0; ksud_bins[i]; i++) {
+        if (access(ksud_bins[i], X_OK) == 0) {
+            char *argv[] = {(char *)ksud_bins[i], "susfs", "add_open_redirect",
+                            (char *)target_path, (char *)redir_path, "1", NULL};
+            if (run_exec_capture_timeout(ksud_bins[i], argv, NULL, 8) == 0) return 0;
+        }
+    }
+    return -1;
+}
+
+static int sync_adblock_susfs_pin(const FlowConfig *cfg, AdblockSusfsPin *pin,
+                                  const char *mark_path, const char *target_path,
+                                  const char *redir_path,
+                                  int (*refresh_cb)(const char *, const char *)) {
+    if (!cfg || !pin) return 0;
+    int want_pin = (cfg->adblock_enabled && strcmp(cfg->adblock_mode, "hosts") == 0);
+    if (!want_pin) {
+        if (pin->target_fd >= 0 || pin->redir_fd >= 0) close_adblock_susfs_pin(pin);
+        return 0;
+    }
+    struct stat mst;
+    if (stat(mark_path, &mst) != 0) {
+        if (pin->target_fd >= 0 || pin->redir_fd >= 0) close_adblock_susfs_pin(pin);
+        return 0;
+    }
+
+    struct stat rst;
+    if (stat(redir_path, &rst) != 0 || !S_ISREG(rst.st_mode)) {
+        close_adblock_susfs_pin(pin);
+        return 0;
+    }
+
+    if (pin->target_fd >= 0 && pin->redir_fd >= 0 &&
+        pin->redir_ino == rst.st_ino && pin->redir_dev == rst.st_dev) {
+        return 1;
+    }
+
+    close_adblock_susfs_pin(pin);
+    int tfd = open(target_path, O_RDONLY | O_CLOEXEC);
+    int rfd = open(redir_path, O_RDONLY | O_CLOEXEC);
+    if (tfd < 0 || rfd < 0) {
+        if (tfd >= 0) close(tfd);
+        if (rfd >= 0) close(rfd);
+        return 0;
+    }
+    struct stat fst_r;
+    if (fstat(rfd, &fst_r) != 0) {
+        close(tfd);
+        close(rfd);
+        return 0;
+    }
+    pin->target_fd = tfd;
+    pin->redir_fd = rfd;
+    pin->redir_ino = fst_r.st_ino;
+    pin->redir_dev = fst_r.st_dev;
+    if (refresh_cb) {
+        (void)refresh_cb(target_path, redir_path);
+    }
+    return 1;
+}
+
 static void *sched_clean_thread_fn(void *arg) {
     (void)arg;
+    set_thread_bg_prio();
     pthread_mutex_lock(&g_clean_mu);
     if (g_clean_busy) {
         pthread_mutex_unlock(&g_clean_mu);
@@ -11154,21 +11819,37 @@ static void *ipc_client_worker_fn(void *arg) {
 }
 
 static void ipc_server_loop(void) {
-    struct pollfd pfd;
-    pfd.fd = g_ipc_listen_fd;
-    pfd.events = POLLIN;
+    struct pollfd pfds[2];
     pthread_attr_t attr;
     int has_attr = (pthread_attr_init(&attr) == 0);
     if (has_attr) pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
 
     while (!g_stop && g_ipc_listen_fd >= 0) {
-        pfd.revents = 0;
-        int rc = poll(&pfd, 1, 500);
+        pfds[0].fd = g_ipc_listen_fd;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        nfds_t nfds = 1;
+        int timeout_ms = 500;
+        if (g_ipc_stop_pipe[0] >= 0) {
+            pfds[1].fd = g_ipc_stop_pipe[0];
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            nfds = 2;
+            timeout_ms = -1;
+        }
+        int rc = poll(pfds, nfds, timeout_ms);
         if (rc < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (rc == 0 || !(pfd.revents & POLLIN)) continue;
+        if (nfds == 2 && (pfds[1].revents & (POLLIN | POLLERR | POLLHUP))) {
+            char drain[32];
+            while (read(g_ipc_stop_pipe[0], drain, sizeof(drain)) > 0) {
+            }
+            break;
+        }
+        if (pfds[0].revents & (POLLERR | POLLNVAL)) break;
+        if (rc == 0 || !(pfds[0].revents & POLLIN)) continue;
         int cfd = accept4(g_ipc_listen_fd, NULL, NULL, SOCK_CLOEXEC);
         if (cfd < 0) continue;
 
@@ -11344,6 +12025,10 @@ int main(int argc, char **argv) {
             g_wake_pipe[0] = -1;
             g_wake_pipe[1] = -1;
         }
+        if (pipe2(g_ipc_stop_pipe, O_NONBLOCK | O_CLOEXEC) != 0) {
+            g_ipc_stop_pipe[0] = -1;
+            g_ipc_stop_pipe[1] = -1;
+        }
         FlowConfig tcfg;
         maybe_reload_config(&tcfg, 1);
         static HwCaps thw;
@@ -11380,8 +12065,16 @@ int main(int argc, char **argv) {
         fflush(stdout);
         ipc_server_loop();
         if (g_ipc_listen_fd >= 0) { close(g_ipc_listen_fd); g_ipc_listen_fd = -1; }
-        if (g_wake_pipe[0] >= 0) close(g_wake_pipe[0]);
-        if (g_wake_pipe[1] >= 0) close(g_wake_pipe[1]);
+        {
+            int sp1 = g_ipc_stop_pipe[1]; g_ipc_stop_pipe[1] = -1;
+            if (sp1 >= 0) close(sp1);
+            int sp0 = g_ipc_stop_pipe[0]; g_ipc_stop_pipe[0] = -1;
+            if (sp0 >= 0) close(sp0);
+            int wp1 = g_wake_pipe[1]; g_wake_pipe[1] = -1;
+            if (wp1 >= 0) close(wp1);
+            int wp0 = g_wake_pipe[0]; g_wake_pipe[0] = -1;
+            if (wp0 >= 0) close(wp0);
+        }
         return 0;
     }
 
@@ -11395,6 +12088,7 @@ int main(int argc, char **argv) {
     ensure_dir(DATA_DIR, 0755);
     ensure_dir(RUN_DIR, 0755);
     ensure_dir(RT_DIR, 0755);
+    chmod(RT_DIR, 0755);
 
     signal(SIGPIPE, SIG_IGN);
     if (pipe2(g_wake_pipe, O_NONBLOCK | O_CLOEXEC) != 0) {
@@ -11441,11 +12135,14 @@ int main(int argc, char **argv) {
     init_hw_caps(&hw);
     g_hw_ptr = &hw;
     if (mode_daemon) {
+        pin_daemon_little_cpus(&hw);
         snapshot_stock_charge_cur(&hw);
         write_hw_caps_env(&hw);
         snapshot_stock_tuning(&hw);
-        run_quiet_cmd_tmo(CTL_BIN_PATH " sync_rom_tweaks", 10);
-        maybe_reload_config(&cfg, 1);
+        if (pipe2(g_ipc_stop_pipe, O_NONBLOCK | O_CLOEXEC) != 0) {
+            g_ipc_stop_pipe[0] = -1;
+            g_ipc_stop_pipe[1] = -1;
+        }
         if (ipc_init_server() == 0) {
             sync_companion_ipc_file(1);
             if (pthread_create(&g_ipc_thread, NULL, ipc_server_thread_fn, NULL) == 0) {
@@ -11503,6 +12200,7 @@ int main(int argc, char **argv) {
     int prev_screen = is_screen_on(&hw);
     int64_t screen_off_boot = prev_screen ? 0 : get_boottime_sec();
     int hib_done_this_off = 0;
+    int64_t hib_precheck_boot = 0;
     int prev_usb_for_bypass = batt.usb_online;
     int bypass_notif_state = -1;
     int bypass_notif_soc = -1;
@@ -11521,6 +12219,7 @@ int main(int argc, char **argv) {
     int thermal_guard_notified = 0;
     time_t last_home_retry_ts = 0;
     time_t last_stock_chg_chk = 0;
+    int64_t last_rom_sync_boot = -100;
     time_t last_cycle_save = time(NULL);
     time_t last_tel_save = last_cycle_save;
     time_t last_tel_write = 0;
@@ -11542,6 +12241,7 @@ int main(int argc, char **argv) {
     long mem_total_mb = 0, mem_avail_mb = 0, swap_total_mb = 0, swap_free_mb = 0;
     double stor_total_gb = 0.0, stor_used_gb = 0.0, stor_free_gb = 0.0;
     int stor_pct = 0;
+    AdblockSusfsPin adblock_pin = {-1, -1, 0, 0};
 
     if (!mode_once) {
         recover_stale_runtime_guards(&hw);
@@ -11567,12 +12267,19 @@ int main(int argc, char **argv) {
         }
         int cfg_changed = maybe_reload_config(&cfg, force_rl);
         int gamelist_changed = maybe_reload_gamelist(&gl, force_rl);
+        if (!mode_once && !g_test_ipc_mode) {
+            sync_adblock_susfs_pin(&cfg, &adblock_pin, ADB_SUSFS_MARK_PATH,
+                                   ADB_SYS_HOSTS_PATH, ADB_LIVE_HOSTS_PATH,
+                                   refresh_susfs_hosts_redirect);
+        }
+        if (force_rl) refresh_root_mgr_cache(1);
         read_battery(&batt, &hw, daemon_paused_charge);
         int64_t now_boot = get_boottime_sec();
         int screen_on = is_screen_on(&hw);
         if (screen_on) {
             screen_off_boot = 0;
             hib_done_this_off = 0;
+            hib_precheck_boot = 0;
             next_sleep_retry_boot = 0;
             next_doze_retry_boot = 0;
             doze_backoff_idx = 0;
@@ -11580,6 +12287,7 @@ int main(int argc, char **argv) {
         } else if (prev_screen || screen_off_boot == 0) {
             screen_off_boot = now_boot;
             hib_done_this_off = 0;
+            hib_precheck_boot = 0;
             next_sleep_retry_boot = 0;
             next_doze_retry_boot = 0;
             doze_backoff_idx = 0;
@@ -11642,7 +12350,7 @@ int main(int argc, char **argv) {
                 cs.was_plugged = 0;
                 cs.plug_start_soc = batt.capacity;
                 cs.peak_plugged_soc = batt.capacity;
-                if (!mode_once) save_cycle_state(&cs);
+                if (!mode_once) save_cycle_state(&cs, 1);
             }
             if (!cs.has_prev_uah) {
                 if (batt.charge_counter_uah > 0) {
@@ -11703,27 +12411,33 @@ int main(int argc, char **argv) {
             if (batt.temp_c > cs.peak_temp_c) cs.peak_temp_c = batt.temp_c;
         }
 
+        /* Single top-app scan per tick (combines Game Booster + WebUI foreground detection) */
+        TopAppState top_app;
+        if (screen_on) {
+            scan_top_app_state(&gl, &hw, (!mode_once && cfg.game_booster_enabled), &top_app);
+        } else {
+            memset(&top_app, 0, sizeof(top_app));
+            top_app.game_uid = -1;
+        }
+
         /* Auto Game Booster V2 */
         if (!mode_once) {
             if (cfg.game_booster_enabled) {
                 if (screen_on) {
-                    char top_pkg[MAX_PKG_LEN];
-                    char top_prof[24];
-                    int top_uid = -1;
                     gs.screen_off_ticks = 0;
                     gs.screen_off_since = 0;
-                    if (detect_top_game(&gl, &hw, top_pkg, sizeof(top_pkg), top_prof, sizeof(top_prof), &top_uid)) {
+                    if (top_app.game_found) {
                         gs.miss_ticks = 0;
                         if (!gs.active) {
                             if (bs.active) exit_battery_saver(&bs, &hw);
-                            enter_game_boost(&gs, &cfg, &hw, top_pkg, top_prof, top_uid, batt.temp_c, skin_ok, skin_temp);
-                        } else if (strcmp(gs.pkg, top_pkg) != 0) {
+                            enter_game_boost(&gs, &cfg, &hw, top_app.game_pkg, top_app.game_prof, top_app.game_uid, batt.temp_c, skin_ok, skin_temp);
+                        } else if (strcmp(gs.pkg, top_app.game_pkg) != 0) {
                             exit_game_boost(&gs, &hw);
                             if (bs.active) exit_battery_saver(&bs, &hw);
-                            enter_game_boost(&gs, &cfg, &hw, top_pkg, top_prof, top_uid, batt.temp_c, skin_ok, skin_temp);
+                            enter_game_boost(&gs, &cfg, &hw, top_app.game_pkg, top_app.game_prof, top_app.game_uid, batt.temp_c, skin_ok, skin_temp);
                         } else if (cfg_changed || gamelist_changed) {
                             char new_prof[24];
-                            resolve_game_profile(&cfg, top_prof, new_prof, sizeof(new_prof));
+                            resolve_game_profile(&cfg, top_app.game_prof, new_prof, sizeof(new_prof));
                             if (strcmp(gs.profile, new_prof) != 0) {
                                 snprintf(gs.profile, sizeof(gs.profile), "%s", new_prof);
                                 if (gs.thermal_stage == 0) {
@@ -11883,11 +12597,25 @@ int main(int argc, char **argv) {
                 last_doze_verify_boot = 0;
             }
 
-            /* Flow Hibernator Auto-Trigger on Screen Off */
+            /* Flow Hibernator Auto-Trigger on Screen Off (Native C detached worker, skip Android-frozen hot RAM apps) */
             if (!screen_on && cfg.hibernator_enabled && !hib_done_this_off && screen_off_boot > 0) {
                 if ((now_boot - screen_off_boot) >= (int64_t)cfg.hibernator_delay_min * 60) {
                     if (count_noncomment_lines_cached(HIBLIST_PATH) > 0) {
-                        run_quiet_cmd_tmo(CTL_BIN_PATH " hibernate_now auto", 45);
+                        FlowConfig *hcfg = malloc(sizeof(FlowConfig));
+                        if (hcfg) {
+                            *hcfg = cfg;
+                            pthread_t hth;
+                            pthread_attr_t hattr;
+                            int spawned = 0;
+                            if (pthread_attr_init(&hattr) == 0) {
+                                pthread_attr_setdetachstate(&hattr, PTHREAD_CREATE_DETACHED);
+                                if (pthread_create(&hth, &hattr, auto_hib_thread_fn, hcfg) == 0) {
+                                    spawned = 1;
+                                }
+                                pthread_attr_destroy(&hattr);
+                            }
+                            if (!spawned) free(hcfg);
+                        }
                     }
                     hib_done_this_off = 1;
                 }
@@ -12060,12 +12788,15 @@ int main(int argc, char **argv) {
             }
         }
 
-        int webui_fg = screen_on ? is_webui_in_foreground(&hw) : 0;
+        int webui_fg = screen_on ? top_app.webui_fg : 0;
         int health_recorded = 0;
         if (!mode_once) {
             if (webui_fg && !prev_webui_fg) {
-                run_quiet_cmd_tmo(CTL_BIN_PATH " sync_rom_tweaks", 10);
-                if (maybe_reload_config(&cfg, 1)) cfg_changed = 1;
+                if (now_boot - last_rom_sync_boot >= 10) {
+                    run_quiet_cmd_tmo(CTL_BIN_PATH " sync_rom_tweaks", 10);
+                    last_rom_sync_boot = get_boottime_sec();
+                    if (maybe_reload_config(&cfg, 1)) cfg_changed = 1;
+                }
             }
             health_recorded = update_health_tracker(&ht, &batt, want_charge == 0, wall_dt);
             maybe_apply_pending_overlay(screen_on, webui_fg);
@@ -12292,13 +13023,17 @@ int main(int argc, char **argv) {
         prev_webui_fg = webui_fg;
         prev_game_active = gs.active;
 
-        if (mode_once || usb_switched || (now - last_cycle_save >= 60) || screen_on != prev_screen) {
-            save_cycle_state(&cs);
-            if (!mode_once && chs.active) save_charge_session(&chs);
-            if (!mode_once && ht.active) save_health_state(&ht);
+        int force_state_save = (mode_once || usb_switched || screen_on != prev_screen);
+        if (force_state_save || (now - last_cycle_save >= 60)) {
+            int steady_plugged = (!force_state_save && batt.usb_online &&
+                                  (strcmp(charge_state, "charging") != 0 ||
+                                   (batt.signed_ma >= -30 && batt.signed_ma <= 30)));
+            save_cycle_state(&cs, force_state_save);
+            if (!mode_once && chs.active) save_charge_session(&chs, force_state_save, steady_plugged);
+            if (!mode_once && ht.active) save_health_state(&ht, force_state_save);
             last_cycle_save = now;
         }
-        if (!mode_once && (usb_switched || now - last_tel_save >= 300)) {
+        if (!mode_once && (usb_switched || now - last_tel_save >= 900)) {
             tel_save(&g_tel);
             last_tel_save = now;
         }
@@ -12379,17 +13114,37 @@ int main(int argc, char **argv) {
                 if (next_doze_retry_boot > cand) cand = next_doze_retry_boot;
                 if (next_alarm_boot == 0 || cand < next_alarm_boot) next_alarm_boot = cand;
             }
-            if (cfg.hibernator_enabled && !hib_done_this_off && cfg.hibernator_delay_min > 0 &&
-                count_noncomment_lines_cached(HIBLIST_PATH) > 0) {
-                int64_t cand = screen_off_boot + (int64_t)cfg.hibernator_delay_min * 60;
-                if (next_alarm_boot == 0 || cand < next_alarm_boot) next_alarm_boot = cand;
+            if (cfg.hibernator_enabled && !hib_done_this_off && cfg.hibernator_delay_min > 0) {
+                if (count_noncomment_lines_cached(HIBLIST_PATH) == 0) {
+                    hib_done_this_off = 1;
+                } else {
+                    if (hib_precheck_boot == 0 || (now_boot - hib_precheck_boot) >= 30 || cfg_changed) {
+                        hib_precheck_boot = now_boot;
+                        if (!has_unfrozen_hib_target()) {
+                            hib_done_this_off = 1;
+                        }
+                    }
+                    if (!hib_done_this_off) {
+                        int64_t cand = screen_off_boot + (int64_t)cfg.hibernator_delay_min * 60;
+                        if (next_alarm_boot == 0 || cand < next_alarm_boot) next_alarm_boot = cand;
+                    }
+                }
             }
         }
         arm_alarm_timerfd(alarm_tfd, next_alarm_boot, &prev_alarm_target);
 
-        int sleep_sec = (screen_on || access(PENDING_OV_PATH, F_OK) == 0)
-                            ? 1
-                            : ((batt.usb_online || gs.active) ? 2 : ((auto_sleep_active || bs.doze_forced) ? 5 : 10));
+        int pending_ov = (access(PENDING_OV_PATH, F_OK) == 0);
+        int sleep_sec;
+        if (pending_ov) {
+            sleep_sec = 1;
+        } else if (screen_on) {
+            int need_fast_on = (webui_fg || gs.active || bs.active ||
+                                cfg.bypass_charging || strcmp(charge_state, "bypass") == 0 ||
+                                (batt.usb_online && cfg.charge_limit_enabled));
+            sleep_sec = need_fast_on ? 1 : 2;
+        } else {
+            sleep_sec = (batt.usb_online || gs.active) ? 2 : ((auto_sleep_active || bs.doze_forced) ? 5 : 10);
+        }
         struct pollfd pfds[2];
         nfds_t nfds = 0;
         int wake_idx = -1, tmr_idx = -1;
@@ -12431,6 +13186,11 @@ int main(int argc, char **argv) {
 
     if (mode_daemon) {
         g_stop = 1;
+        if (g_ipc_stop_pipe[1] >= 0) {
+            char b = 1;
+            ssize_t unused = write(g_ipc_stop_pipe[1], &b, 1);
+            (void)unused;
+        }
         if (g_ipc_thread_started) {
             pthread_join(g_ipc_thread, NULL);
             g_ipc_thread_started = 0;
@@ -12463,9 +13223,9 @@ int main(int argc, char **argv) {
             write_file_str(hw.chg_sw_path, hw.chg_sw_en);
         }
         if (daemon_modified_cur) restore_stock_charge_cur(&hw);
-        save_cycle_state(&cs);
-        if (chs.active) save_charge_session(&chs);
-        if (ht.active) save_health_state(&ht);
+        save_cycle_state(&cs, 1);
+        if (chs.active) save_charge_session(&chs, 1, 0);
+        if (ht.active) save_health_state(&ht, 1);
         tel_save(&g_tel);
         if (lock_fd >= 0) {
             flock(lock_fd, LOCK_UN);
@@ -12473,7 +13233,16 @@ int main(int argc, char **argv) {
         }
     }
     if (alarm_tfd >= 0) { close(alarm_tfd); alarm_tfd = -1; }
-    if (g_wake_pipe[0] >= 0) close(g_wake_pipe[0]);
-    if (g_wake_pipe[1] >= 0) close(g_wake_pipe[1]);
+    close_adblock_susfs_pin(&adblock_pin);
+    {
+        int sp1 = g_ipc_stop_pipe[1]; g_ipc_stop_pipe[1] = -1;
+        if (sp1 >= 0) close(sp1);
+        int sp0 = g_ipc_stop_pipe[0]; g_ipc_stop_pipe[0] = -1;
+        if (sp0 >= 0) close(sp0);
+        int wp1 = g_wake_pipe[1]; g_wake_pipe[1] = -1;
+        if (wp1 >= 0) close(wp1);
+        int wp0 = g_wake_pipe[0]; g_wake_pipe[0] = -1;
+        if (wp0 >= 0) close(wp0);
+    }
     return 0;
 }

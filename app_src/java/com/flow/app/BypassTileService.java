@@ -1,4 +1,4 @@
-package com.flow.monitor.ui;
+package com.flow.app;
 
 import android.service.quicksettings.Tile;
 import org.json.JSONObject;
@@ -21,15 +21,15 @@ public class BypassTileService extends BaseFlowTileService {
         String cs = s.optString("charge_state", "discharging");
         tile.setState(active ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         if (active && usb) {
-            setTileSubtitleSafe(tile, "Direct USB");
+            setTileSubtitleSafe(tile, "USB power");
         } else if (active) {
-            setTileSubtitleSafe(tile, "Armed");
+            setTileSubtitleSafe(tile, "Ready");
         } else if ("bypass".equals(cs) && usb) {
-            setTileSubtitleSafe(tile, "Game Auto");
+            setTileSubtitleSafe(tile, "Gaming");
         } else if ("thermal_cooldown".equals(cs) && usb) {
-            setTileSubtitleSafe(tile, "Thermal Guard");
+            setTileSubtitleSafe(tile, "Temp limit");
         } else if ("limit_reached".equals(cs) && usb) {
-            setTileSubtitleSafe(tile, "Limit Reached");
+            setTileSubtitleSafe(tile, "Limit active");
         } else if (usb) {
             setTileSubtitleSafe(tile, "Charging");
         } else {

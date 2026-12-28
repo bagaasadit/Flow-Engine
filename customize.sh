@@ -1,11 +1,11 @@
 #!/system/bin/sh
-SKIPMOUNT=false
+SKIPMOUNT=true
 PROPFILE=false
 POSTFSDATA=true
 LATESTARTSERVICE=true
 
 ui_print "*****************************************"
-ui_print " Flow Engine v2.5.8 — Native & Universal "
+ui_print " Flow Engine v2.5.9 — Native & Universal "
 ui_print "*****************************************"
 
 # Architecture check (arm64-v8a / aarch64 binary)
@@ -80,8 +80,9 @@ else
 fi
 
 if [ ! -f "$DATA_ROOT/gamelist.txt" ]; then
-    cp -f "$MODPATH/config/gamelist_default.txt" "$DATA_ROOT/gamelist.txt"
-    ui_print "- Created default game list: $DATA_ROOT/gamelist.txt"
+    printf '# Flow Game Booster List (one package per line)\n' > "$DATA_ROOT/gamelist.txt"
+    chmod 644 "$DATA_ROOT/gamelist.txt"
+    ui_print "- Created empty game list: $DATA_ROOT/gamelist.txt"
 else
     ui_print "- Preserved existing game list"
 fi
@@ -94,15 +95,8 @@ else
     ui_print "- Preserved existing hibernate list"
 fi
 
-# Gate RRO overlays to SDK >= 30 with /product/overlay present
-if [ "$_sdk" -gt 0 ] && [ "$_sdk" -lt 30 ]; then
-    ui_print "- Android SDK $_sdk < 30: removing RRO overlays cleanly"
-    rm -rf "$MODPATH/system/product/overlay"
-elif [ ! -d /product/overlay ]; then
-    ui_print "- /product/overlay missing: skipping RRO overlays"
-    rm -rf "$MODPATH/system/product/overlay"
-fi
-rmdir "$MODPATH/system/product" 2>/dev/null || true
+# AOSP Physics uses runtime FabricatedOverlay (zero /system or /product mount footprint)
+rm -rf "$MODPATH/system" 2>/dev/null || true
 
 # Preserve stock ROM / kernel PowerHAL powerhint.json cleanly (Zero-Regression policy)
 ui_print "- Preserving ROM stock PowerHAL config (powerhint.json)"
@@ -131,6 +125,6 @@ set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
-[ -f "$MODPATH/app/FlowEngine.apk" ] && set_perm "$MODPATH/app/FlowEngine.apk" 0 0 0644
+[ -f "$MODPATH/app/Flow.apk" ] && set_perm "$MODPATH/app/Flow.apk" 0 0 0644
 
-ui_print "- Done! Reboot once, then open the Flow Engine app (or add Quick Settings tiles / use Root Manager WebUI)."
+ui_print "- Done! Reboot once, then open the Flow app (or add Quick Settings tiles / use Root Manager WebUI)."

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile, bundle webroot assets, align, and APK-v2-sign FlowEngine.apk (com.flow.monitor.ui)."""
+"""Compile, bundle webroot assets, align, and APK-v2-sign Flow.apk (com.flow.app)."""
 
 import math
 import os
@@ -15,7 +15,7 @@ ROOT = "/data/data/com.termux/files/home/Flow-Engine"
 APP_SRC = os.path.join(ROOT, "app_src")
 WEBROOT_DIR = os.path.join(ROOT, "webroot")
 KEY_DIR = os.path.join(ROOT, "tools", "keys")
-OUT_APK = os.path.join(ROOT, "app", "FlowEngine.apk")
+OUT_APK = os.path.join(ROOT, "app", "Flow.apk")
 FRAMEWORK_RES = "/system/framework/framework-res.apk"
 
 AAPT2 = "/data/data/com.termux/files/usr/bin/aapt2"
@@ -28,9 +28,9 @@ from build_rro import repack_aligned_zip, sign_apk_v2
 
 def ensure_app_keys():
     os.makedirs(KEY_DIR, exist_ok=True)
-    key_pem = os.path.join(KEY_DIR, "flow_app.key.pem")
-    cert_der = os.path.join(KEY_DIR, "flow_app.cert.der")
-    pub_der = os.path.join(KEY_DIR, "flow_app.pub.der")
+    key_pem = os.path.join(KEY_DIR, "flow_app_v2.key.pem")
+    cert_der = os.path.join(KEY_DIR, "flow_app_v2.cert.der")
+    pub_der = os.path.join(KEY_DIR, "flow_app_v2.pub.der")
 
     if not (os.path.exists(key_pem) and os.path.exists(cert_der) and os.path.exists(pub_der)):
         subprocess.run(["openssl", "genrsa", "-out", key_pem, "2048"], check=True)
@@ -49,7 +49,7 @@ def ensure_app_keys():
                 "-days",
                 "10000",
                 "-subj",
-                "/CN=FlowEngineApp/O=FlowMonitorUI",
+                "/CN=Flow/O=Flow",
             ],
             check=True,
         )

@@ -1,4 +1,4 @@
-package com.flow.monitor.ui;
+package com.flow.app;
 
 import android.app.Activity;
 import android.content.ClipData;
@@ -89,6 +89,7 @@ public class MainActivity extends Activity {
         ws.setAllowFileAccess(false);
         ws.setAllowFileAccessFromFileURLs(false);
         ws.setAllowUniversalAccessFromFileURLs(false);
+        ws.setSupportZoom(false);
         ws.setBuiltInZoomControls(false);
         ws.setDisplayZoomControls(false);
         ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
@@ -527,6 +528,32 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        if (mWebView != null) {
+            mWebView.onPause();
+            mWebView.pauseTimers();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mWebView != null) {
+            mWebView.onResume();
+            mWebView.resumeTimers();
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN && mWebView != null) {
+            mWebView.clearCache(false);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         if (mOnBackCallback != null && Build.VERSION.SDK_INT >= 33) {
             try {
@@ -671,7 +698,7 @@ public class MainActivity extends Activity {
             try {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm != null && text != null) {
-                    cm.setPrimaryClip(ClipData.newPlainText("Flow Engine", text));
+                    cm.setPrimaryClip(ClipData.newPlainText("Flow", text));
                     return true;
                 }
             } catch (Exception ignored) {
@@ -687,7 +714,7 @@ public class MainActivity extends Activity {
                 if (sm == null || !sm.isRequestPinShortcutSupported()) {
                     return false;
                 }
-                Intent scIntent = new Intent("com.flow.monitor.ui.ACTION_HIBERNATE_NOW");
+                Intent scIntent = new Intent("com.flow.app.ACTION_HIBERNATE_NOW");
                 scIntent.setClass(getApplicationContext(), HibernateShortcutActivity.class);
                 ShortcutInfo info = new ShortcutInfo.Builder(getApplicationContext(), "hibernate_now")
                         .setShortLabel(getString(R.string.sc_hib_short))

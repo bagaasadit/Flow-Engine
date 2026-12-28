@@ -1,4 +1,4 @@
-package com.flow.monitor.ui;
+package com.flow.app;
 
 import android.content.ContentProvider;
 import android.content.ContentValues;
@@ -21,7 +21,7 @@ import java.util.Locale;
  * strictly within getCacheDir()/open so Companion APK requires zero storage permissions.
  */
 public final class FlowFileProvider extends ContentProvider {
-    public static final String AUTHORITY = "com.flow.monitor.ui.fileprovider";
+    public static final String AUTHORITY = "com.flow.app.fileprovider";
 
     @Override
     public boolean onCreate() {

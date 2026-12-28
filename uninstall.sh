@@ -41,9 +41,11 @@ mkdir -p "$SNAP_DIR" 2>/dev/null
 [ -r /data/adb/flow_engine/gamelist.txt ] && cp -f /data/adb/flow_engine/gamelist.txt "$SNAP_DIR/gamelist.txt" 2>/dev/null
 [ -r /data/adb/flow_engine/run/sleep_snap.conf ] && cp -f /data/adb/flow_engine/run/sleep_snap.conf "$SNAP_DIR/sleep_snap.conf" 2>/dev/null
 [ -r /data/adb/flow_engine/run/saver_snap.conf ] && cp -f /data/adb/flow_engine/run/saver_snap.conf "$SNAP_DIR/saver_snap.conf" 2>/dev/null
-if [ ! -r /data/local/tmp/.flow_notify.dex ] && [ -r "$MODDIR/bin/flow_notify.dex" ]; then
+[ -r /data/adb/flow_engine/adblock/private_dns_snap.conf ] && cp -f /data/adb/flow_engine/adblock/private_dns_snap.conf "$SNAP_DIR/private_dns_snap.conf" 2>/dev/null
+if [ -r "$MODDIR/bin/flow_notify.dex" ]; then
+    rm -f /data/local/tmp/.flow_notify.dex 2>/dev/null || true
     cp -f "$MODDIR/bin/flow_notify.dex" /data/local/tmp/.flow_notify.dex 2>/dev/null || true
-    chmod 0644 /data/local/tmp/.flow_notify.dex 2>/dev/null || true
+    chmod 0444 /data/local/tmp/.flow_notify.dex 2>/dev/null || true
 fi
 
 # Clean up Flow Firewall rules, Gaming Net mangle chain & System Adblock bind mount immediately
@@ -66,25 +68,31 @@ if [ -f /dev/.flow_engine_rt/thermal_paused ]; then
     rm -f /dev/.flow_engine_rt/thermal_paused
 fi
 if [ -f /dev/.flow_engine_rt/game_net_snap.conf ]; then
+    _wifi_ll_restore=0
     while IFS='|' read -r _k _a _b _c _d _e; do
         case "$_k" in
             TC)
                 [ -d "/sys/class/net/$_a" ] || continue
                 if [ "$_b" = "root" ]; then
-                    tc qdisc replace dev "$_a" root fq_codel quantum "$_c" target "$_d" interval "$_e" ecn >/dev/null 2>&1 || true
+                    tc qdisc replace dev "$_a" root fq_codel quantum "$_c" target "$_d" interval "$_e" ecn >/dev/null 2>&1 || \
+                    tc qdisc replace dev "$_a" root fq_codel quantum "$_c" target "$_d" interval "$_e" >/dev/null 2>&1 || true
                 else
                     _par="${_b#parent }"
-                    tc qdisc replace dev "$_a" parent "$_par" fq_codel quantum "$_c" target "$_d" interval "$_e" ecn >/dev/null 2>&1 || true
+                    tc qdisc replace dev "$_a" parent "$_par" fq_codel quantum "$_c" target "$_d" interval "$_e" ecn >/dev/null 2>&1 || \
+                    tc qdisc replace dev "$_a" parent "$_par" fq_codel quantum "$_c" target "$_d" interval "$_e" >/dev/null 2>&1 || true
                 fi
                 ;;
             IRQ)
                 [ -w "/proc/irq/$_a/smp_affinity" ] && printf '%s\n' "$_b" > "/proc/irq/$_a/smp_affinity" 2>/dev/null || true
                 ;;
             WIFI_LL)
-                cmd wifi force-low-latency-mode disabled >/dev/null 2>&1 || true
+                _wifi_ll_restore=1
                 ;;
         esac
     done < /dev/.flow_engine_rt/game_net_snap.conf
+    if [ "$_wifi_ll_restore" = "1" ]; then
+        cmd wifi force-low-latency-mode disabled </dev/null >/dev/null 2>&1 || true
+    fi
     rm -f /dev/.flow_engine_rt/game_net_snap.conf
 fi
 for _f2gc in /sys/fs/f2fs/*/gc_urgent; do
@@ -99,6 +107,25 @@ while grep -q ' /system/etc/hosts ' "$_um_m" 2>/dev/null && [ "$_um_i" -lt 6 ]; 
     (nsenter -t 1 -m -- umount -l /system/etc/hosts 2>/dev/null || umount -l /system/etc/hosts 2>/dev/null) || break
     _um_i=$((_um_i + 1))
 done
+if [ -f /dev/.flow_engine_rt/adblock_kumount.managed ] || [ -f /data/adb/flow_engine/adblock/umount_managed ]; then
+    command -v ksud >/dev/null 2>&1 && ksud kernel umount del /system/etc/hosts >/dev/null 2>&1 || true
+    rm -f /dev/.flow_engine_rt/adblock_kumount.managed 2>/dev/null || true
+fi
+if [ -f /data/adb/flow_engine/adblock/umount_managed ]; then
+    command -v ksud >/dev/null 2>&1 && ksud umount-config del /system/etc/hosts >/dev/null 2>&1 || true
+    rm -f /data/adb/flow_engine/adblock/umount_managed 2>/dev/null || true
+fi
+if [ -f /data/misc/net/hosts_cache ]; then
+    if [ -f /dev/.flow_engine_rt/adblock_susfs.registered ]; then
+        # Live uninstall with active SUSFS open_redirect: restore stock hosts in-place so netd never sees ENOENT
+        printf '127.0.0.1       localhost\n::1             ip6-localhost\n' > /data/misc/net/hosts_cache 2>/dev/null || true
+        chmod 644 /data/misc/net/hosts_cache 2>/dev/null || true
+        chcon u:object_r:net_data_file:s0 /data/misc/net/hosts_cache 2>/dev/null || true
+    else
+        # Post-fs-data / reboot uninstall: no open_redirect active, delete completely for zero disk trace
+        rm -f /data/misc/net/hosts_cache 2>/dev/null || true
+    fi
+fi
 
 # Restore stock charging state without hardcoding device current or charger node
 [ -r /dev/.flow_engine_hw_caps.env ] && . /dev/.flow_engine_hw_caps.env 2>/dev/null || true
@@ -210,17 +237,41 @@ fi
             su 2000 -c "CLASSPATH='/data/local/tmp/.flow_notify.dex' $_app /system/bin FlowNotify clear_saver" >/dev/null 2>&1 || true
             su 2000 -c "CLASSPATH='/data/local/tmp/.flow_notify.dex' $_app /system/bin FlowNotify clear_warn" >/dev/null 2>&1 || true
             su 2000 -c "CLASSPATH='/data/local/tmp/.flow_notify.dex' $_app /system/bin FlowNotify clear_charge_alerts" >/dev/null 2>&1 || true
+            CLASSPATH="/data/local/tmp/.flow_notify.dex" "$_app" /system/bin FlowOverlay cleanup >/dev/null 2>&1 || true
         fi
     fi
     rm -f /data/local/tmp/.flow_notify.dex
 
-    pm uninstall com.flow.monitor.ui >/dev/null 2>&1 || true
+    for _upkg in com.flow.app com.flow.monitor.ui; do
+        pm uninstall --user 0 "$_upkg" >/dev/null 2>&1 || true
+        pm uninstall "$_upkg" >/dev/null 2>&1 || true
+        _u_seen=" "
+        for _udir in /data/user/* /data/user_de/*; do
+            [ -d "$_udir" ] || continue
+            _uid="${_udir##*/}"
+            case "$_uid" in 0|''|*[!0-9]*) continue ;; esac
+            case "$_u_seen" in *" $_uid "*) continue ;; esac
+            _u_seen="${_u_seen}${_uid} "
+            if [ -d "/data/user/$_uid/$_upkg" ] || [ -d "/data/user_de/$_uid/$_upkg" ]; then
+                pm uninstall --user "$_uid" "$_upkg" >/dev/null 2>&1 || true
+            fi
+        done
+    done
 
-    cmd overlay disable com.flow.engine.overlay.scroll.long_glide >/dev/null 2>&1 || true
-    cmd overlay disable com.flow.engine.overlay.scroll.smooth >/dev/null 2>&1 || true
-    cmd overlay disable com.flow.engine.overlay.scroll.silky >/dev/null 2>&1 || true
-    cmd overlay disable com.flow.engine.overlay.scroll.snappy >/dev/null 2>&1 || true
-    cmd overlay disable com.flow.engine.overlay.touch.responsive >/dev/null 2>&1 || true
+    for _ov in \
+        android:aosp_scroll_long_glide \
+        android:aosp_scroll_smooth \
+        android:aosp_scroll_silky \
+        android:aosp_scroll_snappy \
+        android:aosp_touch_responsive \
+        com.flow.engine.overlay.scroll.long_glide \
+        com.flow.engine.overlay.scroll.smooth \
+        com.flow.engine.overlay.scroll.silky \
+        com.flow.engine.overlay.scroll.snappy \
+        com.flow.engine.overlay.touch.responsive
+    do
+        cmd overlay disable "$_ov" >/dev/null 2>&1 || true
+    done
 
     if [ -r "$SNAP_DIR/autostart_blocked.list" ]; then
         awk -F'|' 'NF>=2 && $2!="" {print $2}' "$SNAP_DIR/autostart_blocked.list" 2>/dev/null | while IFS= read -r _comp; do
@@ -294,6 +345,21 @@ fi
         settings put global low_power 0 >/dev/null 2>&1 || true
         settings put global wifi_scan_always_enabled 1 >/dev/null 2>&1 || true
         settings put global ble_scan_always_enabled 1 >/dev/null 2>&1 || true
+    fi
+
+    if [ -r "$SNAP_DIR/private_dns_snap.conf" ]; then
+        _pdm="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="orig_mode"){print substr($0,i+1); exit}}' "$SNAP_DIR/private_dns_snap.conf" 2>/dev/null | tr -d '\r\n')"
+        _pds="$(awk '{i=index($0,"="); if(i>0 && substr($0,1,i-1)=="orig_spec"){print substr($0,i+1); exit}}' "$SNAP_DIR/private_dns_snap.conf" 2>/dev/null | tr -d '\r\n')"
+        if [ "$_pdm" = "__NULL__" ] || [ -z "$_pdm" ]; then
+            settings delete global private_dns_mode >/dev/null 2>&1 || true
+        else
+            settings put global private_dns_mode "$_pdm" >/dev/null 2>&1 || true
+        fi
+        if [ "$_pds" = "__NULL__" ] || [ -z "$_pds" ]; then
+            settings delete global private_dns_specifier >/dev/null 2>&1 || true
+        else
+            settings put global private_dns_specifier "$_pds" >/dev/null 2>&1 || true
+        fi
     fi
 
     rm -rf /data/adb/flow_engine

@@ -12,6 +12,7 @@ Flow-Engine-*.zip
 bin/flow_engined
 bin/flow_notify.dex
 app/FlowEngine.apk
+app/Flow.apk
 .tmp_*/
 __pycache__/
 *.pyc
